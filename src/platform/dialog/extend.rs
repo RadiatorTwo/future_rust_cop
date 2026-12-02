@@ -91,6 +91,8 @@ const DISPLAY: u32 = FIRST_OURS + 13;
 const PROFILE: u32 = 165;
 const GRAVIS: u32 = 1132;
 const XBOX: u32 = FIRST_OURS + 14;
+/// Below it: "DualSense (PS1)", the PlayStation version's layout (`dinput::ps1_profile`).
+const PS1_PROFILE: u32 = FIRST_OURS + 35;
 /// Its Keyboard button (hidden while the Controller dialog binds the gamepad).
 const KEYBOARD_PROFILE: u32 = 1130;
 /// Its Sidewinder and Gravis buttons (hidden while the Controller dialog binds keys).
@@ -228,8 +230,10 @@ pub fn adjust(template: u32, t: &mut Template) {
     }
     if template == PROFILE && pad {
         // as far below Gravis as Gravis is below Sidewinder (30 units), same size and style
-        let Some(g) = t.items.iter().find(|i| i.id == GRAVIS) else { return };
-        let item = Item { class: Class::Button, id: XBOX, text: "Xbox Controller".into(), style: g.style, ex_style: 0, rect: [g.rect[0], g.rect[1] + 30, g.rect[2], g.rect[3]] };
+        let Some((style, r)) = t.items.iter().find(|i| i.id == GRAVIS).map(|i| (i.style, i.rect)) else { return };
+        let item = Item { class: Class::Button, id: XBOX, text: "Xbox Controller".into(), style, ex_style: 0, rect: [r[0], r[1] + 30, r[2], r[3]] };
+        t.items.push(item);
+        let item = Item { class: Class::Button, id: PS1_PROFILE, text: "DualSense (PS1)".into(), style, ex_style: 0, rect: [r[0], r[1] + 60, r[2], r[3]] };
         t.items.push(item);
     }
     if template == JOIN {
@@ -563,6 +567,10 @@ pub fn command(d: &mut Dialog, id: u32) -> Option<After> {
             // as the game's profile buttons: show its bindings, remember the choice
             mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::XBOX_CHOICE);
             Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::xbox_profile(), 14]))
+        }
+        PS1_PROFILE => {
+            mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::PS1_CHOICE);
+            Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::ps1_profile(), 14]))
         }
         _ => None,
     }
