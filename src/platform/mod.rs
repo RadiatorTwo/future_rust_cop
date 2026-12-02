@@ -18,6 +18,8 @@ pub mod display;
 pub mod dplay;
 pub mod dshow;
 pub mod dsound;
+#[cfg(windows)]
+pub mod dualsense;
 pub mod effects;
 pub mod fps;
 pub mod framelog;
