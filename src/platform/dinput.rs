@@ -775,8 +775,34 @@ pub const PROFILE_CHOICE: Us = Us(0x486290);
 pub const PROFILE_SHOW: Us = Us(0x4037d0);
 pub const PROFILE_APPLY: Us = Us(0x403380);
 pub const XBOX_CHOICE: u32 = 3;
+/// Our "DualSense (PS1)" button's choice: the PlayStation version's layout (`ps1_profile`).
+pub const PS1_CHOICE: u32 = 4;
 const PROFILES: [Us; 2] = [Us(0x48afb8), Us(0x48b120)];
 const PROFILE_SIZE: u32 = 0x78;
+
+/// The PlayStation version's layout (its manual: square gun, cross heavy weapon, circle special,
+/// triangle jump, L1 action, R1 change target, L2/R2 jink, select camera; the d-pad or a stick
+/// moves, as tank controls) on our button numbers (positions as the Xbox pad's: square = X,
+/// cross = A ...). Its map was on Start, which is our pause: here on R3. Turning stays on the
+/// left stick, as on the PlayStation.
+pub fn ps1_profile() -> u32 {
+    static T: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        let m = mem();
+        let t = alloc(PROFILE_SIZE);
+        for i in 0..PROFILE_SIZE / 4 {
+            m.wr32(t + 4 * i, 0);
+        }
+        // forward, back, turn right, turn left, gun, action, special, jump, map, camera, jink
+        // left, jink right, heavy weapon, change target (the order of controls.txt)
+        let keys = [0x14, 0x15, 0x13, 0x12, 4, 6, 2, 5, 9, 8, 1, 0, 3, 7];
+        for (action, key) in keys.into_iter().enumerate() {
+            m.wr32(t + 8 * action as u32, 1);
+            m.wr32(t + 8 * action as u32 + 4, key);
+        }
+        t
+    })
+}
 
 /// The Xbox profile in guest memory: the Sidewinder profile (1) with turning on the right
 /// stick and jinking on the left stick's left and right.
@@ -797,12 +823,21 @@ pub fn xbox_profile() -> u32 {
     })
 }
 
-/// `PROFILE_APPLY` hook: choice 3 points past the game's tables; apply ours instead.
+/// `PROFILE_APPLY` hook: choices 3 and 4 point past the game's tables; apply ours instead.
 pub fn profile_apply(c: &mut Cpu) {
     let m = mem();
     let (player, table) = (m.rd32(c.r[ESP] + 8), c.r[ESP] + 12);
-    if m.rd32(PROFILE_CHOICE.at()) == XBOX_CHOICE && player < 2 && m.rd32(table) == PROFILES[player as usize].at() + XBOX_CHOICE * PROFILE_SIZE {
-        m.wr32(table, xbox_profile());
+    let choice = m.rd32(PROFILE_CHOICE.at());
+    let ours = match choice {
+        XBOX_CHOICE => Some(xbox_profile()),
+        PS1_CHOICE => Some(ps1_profile()),
+        _ => None,
+    };
+    if let Some(ours) = ours
+        && player < 2
+        && m.rd32(table) == PROFILES[player as usize].at() + choice * PROFILE_SIZE
+    {
+        m.wr32(table, ours);
     }
     call_original(c, PROFILE_APPLY.at());
 }

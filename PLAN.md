@@ -668,6 +668,17 @@ textures), wet streets / reflections in dark missions.
 
 ### 3. Smaller open points
 
+- [ ] Gamepad vibration (issue #62, the user 2026-12-02). The PC version has none to restore:
+      joy_init 0x412590 asks each pad for DIDC_FORCEFEEDBACK (flag [0x49fe38]); 0x4128a0 then
+      makes three effects with CreateEffect ([0x49fe40] constant ~0.2 s, [0x49fe48] ~0.02 s,
+      [0x49fe44] periodic 1 s), but nothing ever starts them (only joy_cleanup 0x412740 releases
+      them; the flag only sets [0x4897c0] = 7500 in joy_setup 0x412e20, meaning unknown). Ours
+      reports no force feedback and CreateEffect is not implemented. The PS1 version supports the
+      Dual Shock's vibration (with gunfire, per a review; not checked in its EXE). So it is our
+      own design: a jolt on hits (damage 0x446720), a light rumble when firing; the PS1 EXE
+      could show when it vibrates. Xbox pads through gilrs' force feedback, the DualSense
+      through a HID output report (`dualsense.rs`; Bluetooth needs a CRC32).
+
 - [x] Debug cheats (`cheats.rs`, 2026-10-27): `win`, `lose`, `health`, `ammo` by name in
       FCOP_INPUT and on Shift+F1...F4 in a `--features cheats` build. Ideas: invulnerable
 - [x] Test cheats (`--features cheats`, 2026-11-18): `pa_win` (Shift+F9, Precinct Assault won

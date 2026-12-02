@@ -162,7 +162,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   FCOP_INPUT drive a scripted pad (pad 0). Choose Controller Profile (165) gets our "Xbox
   Controller" button (choice 3 in [0x486290]: Sidewinder with turning on the right stick, jinking
   on the left stick; `extend::After::Call` runs 0x4037d0 to list it, the hook of 0x403380 applies
-  our table instead of the address past the game's), `dshow.rs`
+  our table instead of the address past the game's; below it "DualSense (PS1)", choice 4,
+  `dinput::ps1_profile`: the PlayStation version's layout from its manual, square gun, cross
+  heavy, circle special, triangle jump, L1 action, R1 target, L2/R2 jink, Create camera, R3 map
+  (the PS1's Start is our pause), tank controls on the left stick), `dshow.rs`
   (DirectShow for the videos, 0x408800: CoCreateInstance gives the filter graph with
   IMediaControl/IMediaEventEx/IVideoWindow/IBasicAudio; RenderFile demuxes the MPEG file, Run
   plays it on a thread: frames to `window::set_video` (a layer over the frame, as large as
