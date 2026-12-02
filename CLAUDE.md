@@ -126,7 +126,11 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   the effects' volume 0x4318e0 is hooked: amplitude in proportion, 0 silent (the game's own
   curve ended at -16.7 dB)),
   `misc.rs` (winmm timers, ole32, comctl32),
-  `dinput.rs` (DirectInput 5, only for joysticks: gamepads through gilrs, always 2 reported
+  `dinput.rs` (DirectInput 5, only for joysticks: gamepads through gilrs (on Windows DualSense /
+  Edge 054c:0ce6/0df2 read over HID instead, `dualsense.rs` (hidapi, its pure-Rust backend): WGI
+  gives them only as raw controllers, issue #62 said not recognised; USB report 0x01, Bluetooth
+  0x31 after feature report 0x05; gilrs' view of them left out while HID reads one; untested on
+  hardware (we have none); `examples/pads.rs` lists what gilrs sees), always 2 reported
   (the game has room for 2 and looks only at its start; `connected` picks the real pad at every
   read, so pads plugged in later work); player i uses pad i, one pad is shared. `gamepad.rs`:
   the pad's own bindings besides controls.txt (`gamepad.txt`, 14 per player, controls.txt's

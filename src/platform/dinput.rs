@@ -196,9 +196,38 @@ fn new_gilrs() -> Option<&'static mut Gilrs> {
 /// Start gilrs on the main thread before the game: pads are found some time after (Windows
 /// reports them ~75 ms later), and the game looks for them once, at its start.
 pub fn start() {
+    #[cfg(windows)]
+    super::dualsense::start();
     GILRS.with(|g| {
         g.borrow_mut().get_or_insert_with(new_gilrs);
     });
+}
+
+/// Ids of pads read over HID (`dualsense`) start here, after gilrs' ones.
+const HID_IDS: usize = 1 << 16;
+
+/// The pads read over HID (Windows: DualSense): number, name, state, buttons pressed since.
+fn hid_pads() -> Vec<(usize, &'static str, Pad, u32)> {
+    #[cfg(windows)]
+    return super::dualsense::pads()
+        .into_iter()
+        .map(|(n, name, s, pressed)| (n, name, Pad { stick: s.stick, buttons: s.buttons, start: s.start }, pressed))
+        .collect();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// gilrs' view of a pad read over HID (left out while HID reads any).
+fn hid_pad(p: &gilrs::Gamepad, hid: bool) -> bool {
+    #[cfg(windows)]
+    return hid
+        && p.vendor_id() == Some(super::dualsense::VENDOR)
+        && p.product_id().is_some_and(|x| super::dualsense::PRODUCTS.contains(&x));
+    #[cfg(not(windows))]
+    {
+        let _ = (p, hid);
+        false
+    }
 }
 
 /// Read the pads (main thread, at every pump). Returns Start's new state when it changed on the
@@ -222,6 +251,7 @@ fn update() {
         .map(|pad| Entry { pad, pressed: pressed_before(None) | pad.buttons, id: None, name: "Scripted pad".to_string() })
         .into_iter()
         .collect();
+    let hid = hid_pads();
     GILRS.with(|g| {
         let mut g = g.borrow_mut();
         let Some(g) = g.get_or_insert_with(new_gilrs) else { return };
@@ -240,13 +270,17 @@ fn update() {
                 }
             }
         }
-        now.extend(g.gamepads().map(|(id, p)| {
+        now.extend(g.gamepads().filter(|(_, p)| !hid_pad(p, !hid.is_empty())).map(|(id, p)| {
             let id: usize = id.into();
             let pad = read(&p);
             let new = pressed.iter().filter(|e| e.0 == id).fold(0, |a, e| a | e.1);
             Entry { pad, pressed: pressed_before(Some(id)) | new | pad.buttons, id: Some(id), name: p.name().to_string() }
         }));
     });
+    now.extend(hid.into_iter().map(|(n, name, pad, new)| {
+        let id = Some(HID_IDS + n);
+        Entry { pad, pressed: pressed_before(id) | new | pad.buttons, id, name: name.to_string() }
+    }));
     if super::record::on() {
         // the first real pad (with a press between two reads held for one)
         let e = now.iter().find(|e| e.id.is_some());
