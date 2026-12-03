@@ -352,46 +352,26 @@ gamepad device choice and secondary bindings come from [FlukieL's fork](https://
   </tr>
 </table>
 
-Build the launcher and game together with `cargo build --release --bin fcop-launcher --bin fcop`,
-then put both executables in the same folder. Open `fcop-launcher.exe` to choose a PC
-disc image; supported ISO, BIN and IMG images beside the launcher are detected automatically.
-The source image is not moved or deleted. An existing installation is used without being
-overwritten; otherwise game files are installed into `game_files`.
+`fcop-launcher.exe` (beside `fcop.exe`) installs the game from a PC disc image (images
+beside it are found by themselves; the image is never moved or changed), sets the game's
+options and starts it. Using it is optional: `fcop.exe` alone works as before.
 
-To use PlayStation menu music, enable the checkbox and select a PS1 disc image or `FE.MIS`.
-Existing imported music is not overwritten. Uncheck the box to exclude the PlayStation track for that launch; PC menu music is controlled in Audio preferences.
+| Tab | What it does |
+| --- | --- |
+| General | the PC disc image, skip the intro videos, modern dialogs (preview) |
+| Video | resolution, frame rate limit, fullscreen, V-Sync, frame rate display, anti-aliasing, texture filtering |
+| Audio | volumes, the menu music tracks, the PlayStation menu track (a PS1 disc image or `FE.MIS`) |
+| Gamepad | Vibration and Advanced Rumble per player, the Steam Input filter, diagnostics, reset bindings |
+| Saves | back up and restore saves, settings and bindings (`fcop-backups` beside the launcher), the game folder |
+| Tools | export and import textures, export sounds |
 
-The launcher has **General**, **Video**, **Audio**, **Gamepad**, **Saves**, and **Tools** tabs.
-The Audio tab controls sound effects, music and movie volume, menu music tracks and the optional
-PlayStation source. Click tracks to toggle them and press **Save** to apply audio settings;
-close the game before saving. Disc, music source, dialog-preview choices and the last window position are saved
-in `fcop-launcher.cfg` beside the launcher when you press Play or close the window; the folder
-must be writable.
+**Save** writes the settings (the game's to `game_files/FCopLAPD/registry.txt`, the
+launcher's to `fcop-launcher.cfg`); close the game first. **Reload** reads them again.
+**Play** saves, installs the game if needed, compiles it once and starts it.
 
-Game preferences are read from `game_files/FCopLAPD/registry.txt`. Close the game, then
-select **Save** beside Play to save the launcher choices and game settings from all sections.
-**Reload game settings** discards unsaved game-setting edits and reads the file again. Video options
-include resolution (the desktop's or one of the display's modes), frame-rate limit, fullscreen, V-Sync,
-anti-aliasing and filtering. General includes skip intro; Gamepad includes vibration.
-Configure individual gamepad bindings in the game.
-
-**Read game data...** shows the status and sizes of save and binding files. It does not
-decode individual save slots. The **Tools** tab exports textures and sounds and imports
-edited textures to the same `game_files/Textures` and `game_files/Sounds` folders used by
-the command-line tools.
-
-When you press Play, the launcher checks the compiled cache, prepares it if necessary, and
-validates it before starting the game. The launcher closes after the game process starts.
-Direct launches also read the saved launcher music, dialog and menu choices.
-
-**Save management** backs up and restores manual saves, autosave, save state, game settings,
-and keyboard and gamepad bindings. Backups are stored in `fcop-backups` beside the launcher.
-Restore backs up existing files first, then replaces files present in the selected backup;
-files absent from that backup are left unchanged. Resetting gamepad bindings also creates a
-backup first. Close the game before backing up, restoring or resetting bindings.
-
-The launcher currently supports Windows. Its **Modern dialogs (preview)** option changes
-the presentation of game dialogs while retaining their existing layout and actions.
+Building it: `cargo build --release --manifest-path launcher/Cargo.toml` (its own crate, with
+[egui](https://github.com/emilk/egui); the title font is Orbitron, SIL Open Font License,
+`launcher/assets/OFL.txt`).
 
 An experimental alternative menu shell with mission statistics is hidden for now;
 `FCOP_ALT_MENU=1` turns it on for testing (`src/platform/alternative_menu.rs`,
