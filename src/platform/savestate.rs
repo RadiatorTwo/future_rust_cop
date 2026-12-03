@@ -261,6 +261,7 @@ pub fn load(c: &mut Cpu) {
         kernel32::set_object_states(&states);
         kernel32::set_guest_us(clock);
         super::fps::forget();
+        super::rumble::reset();
         Ok(Ok(()))
     };
     match read() {

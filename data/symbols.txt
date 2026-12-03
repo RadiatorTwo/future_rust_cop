@@ -66,19 +66,23 @@
 0x443e80  robot_hover_move_vector (actor, speed, side, out, strafe): horizontal desired movement; hooked for analog speed
 0x444100  robot_physics_walk
 0x444f40  robot_walk_move_vector  (actor, speed, side, out, strafe): horizontal desired movement; hooked for analog speed
-0x4456a0  robot_camera            (actor, dt, dt / 2)
+0x4456a0  robot_camera            (actor, dt, dt / 2); hooked: the PS1 camera tail (damage vibration, rumble.rs); special cameras (data +0x311 > 0, [0x511c08] 0) return at 0x445877
 0x434760  camera_set_angles       (yaw, pitch, roll) on the camera in [0x511f48]: matrices +0x58, +0x28 (transposed), angles +0x20 +0x1c +0x18
 0x4346d0  camera_set_position     (&pos) on the camera in [0x511f48]: +0, copy +0x7c, view translation +0x4c
 0x434900  camera_of               (number) a camera from the list at [0x4a1d44] (robot data +0xac holds its number)
 0x445df0  camera_view_free?       (from, to) whether the line between is clear (robot_camera tries other presets)
 0x445eb0  camera_turn_toward      (angle, target, n) n times angle = (31 angle + target) / 32
 0x4479f0  robot_part_handler      the aiming upper part; msg 3 robot_draw
-0x446720  robot_damage            (actor, amount): health of the robot and its upper part (+0xdc) down, HUD shake (data +0xa2), damage look
+0x446720  robot_damage            (actor, amount): health of the robot and its upper part (+0xdc) down, HUD shake (data +0xa2: + amount * 5120 / max, at most 450, never lowered on PC), damage look; hooked: vibration (rumble.rs)
 0x42bab0  damage_look             (actor, old health): when the damage level (quarters of the maximum, 0x42bb10) changed, flag 0x4000 in +0x24 (sparks...)
 0x447700  robot_restore?          (inside 0x447610) robot and upper part at maximum health, damage look for both
 0x447ba0  robot_draw              body, part, side weapons and lights (model records in robot data), glow, muzzle flash
 0x448010  muzzle_flash_draw       picks one of 3 looks at random
-0x458ed0  player_weapon_fire      (actor, weapon 0..2) while its button is held
+0x458ed0  player_weapon_fire      (actor, weapon 0..2) while its button is held; fires when reload timer +0x78 + 4 slot <= 0, adds the weapon's reload; hooked: Advanced Rumble (rumble.rs)
+0x458e90  weapon_def              (weapon id, data +0x90 + slot) its record in the table at 0x4c9678 (0x54 bytes, count [0x4c9870])
+0x41a2c0  actor_destroy           (actor, show) marks it destroyed (+0x24 |= 0x1000000, nothing if it was), with show its death effect +0x20 via 0x42b910; hooked: rumble.rs
+0x42b910  actor_effect            (effect, actor, ?, ?, mode) makes an actor's effect (0x42e850: table 0x510c00 by group and number)
+0x42f170  area_damage             (&position, damage, radius, source actor): message 9 to every actor within the radius (XZ distance dx + dz - min / 2), as the PS1's 0x80041180; hooked: Advanced Rumble
 0x433d00  actor_event?            (id, actor)
 
 ## Effects and objects
@@ -167,7 +171,7 @@
 0x511fe4  thrash_active
 0x511fd0  players                 two actor pointers
 0x511f48  camera                  pointer: +0 position, +0x20 yaw (4096 a turn), +0x28 matrix, +0x4c view translation, +0x58 transposed matrix, +0x7c position copy
-0x511c08  hud_owner?              decides whether render_hud runs
+0x511c08  hud_owner?              decides whether render_hud runs; robot_camera takes no special camera while set (alternate camera)
 0x50e420  actor_count
 0x50e428  actors                  pointers; actor: +4 handler, +8 active (> 0), +0x1c health (16 bits; +0x1e the same at start: maximum?), +0x28 model, +0x2c matrix 3x3 (1.0 = 0x10000), +0x50 position (20.12), +0xac data (robot: +0x54 maximum health?, +0x58 health copied from the actor every frame (HUD), +0x78 reload timers, +0x84 ammo, +0xad mode, +0x178 / +0x1c4 / +0x210 side weapons and lights)
 0x50e370  random_seed

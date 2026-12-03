@@ -668,16 +668,23 @@ textures), wet streets / reflections in dark missions.
 
 ### 3. Smaller open points
 
-- [ ] Gamepad vibration (issue #62, the user 2026-12-02). The PC version has none to restore:
-      joy_init 0x412590 asks each pad for DIDC_FORCEFEEDBACK (flag [0x49fe38]); 0x4128a0 then
-      makes three effects with CreateEffect ([0x49fe40] constant ~0.2 s, [0x49fe48] ~0.02 s,
-      [0x49fe44] periodic 1 s), but nothing ever starts them (only joy_cleanup 0x412740 releases
-      them; the flag only sets [0x4897c0] = 7500 in joy_setup 0x412e20, meaning unknown). Ours
-      reports no force feedback and CreateEffect is not implemented. The PS1 version supports the
-      Dual Shock's vibration (with gunfire, per a review; not checked in its EXE). So it is our
-      own design: a jolt on hits (damage 0x446720), a light rumble when firing; the PS1 EXE
-      could show when it vibrates. Xbox pads through gilrs' force feedback, the DualSense
-      through a HID output report (`dualsense.rs`; Bluetooth needs a CRC32).
+- [x] Gamepad vibration (issue #62, the user 2026-12-02; done 2026-12-03, `rumble.rs`). The PC
+      version has none to restore: joy_init 0x412590 asks each pad for DIDC_FORCEFEEDBACK (flag
+      [0x49fe38]); 0x4128a0 makes three DirectInput effects, but nothing ever starts them. So it
+      is the PS1 version's, from its EXE (SLUS_007.39 on the user's PS1 image, the same SHA-256
+      as the community reference `FutureCop-PS1-Rumble-Reference`, checked against it): only
+      the transform (small motor) and damage (h, decayed by the camera, large motor h + 90)
+      turn a motor on, plus the Vibration option's moment; a 1 s deadline per request; pause
+      stops all. No gunfire rumble (the review was wrong: the PS1 sends zeros while firing).
+      Checked by script: `hurt` gives h 450 and requests 524, 508 ... down 16 a frame, then
+      0 after the overshoot; a transform keeps small on 51 frames (1.36 s; the PS1 1.30 s); a
+      hit during a transform waits for its end (special camera, as the reference's C03).
+      Not yet tried on a real pad (gilrs' force feedback for Xbox and others, the DualSense's
+      output report over USB and Bluetooth). Perhaps later: a strength setting.
+      Advanced Rumble (the user 2026-12-03, ours, off by default): explosions (area_damage
+      0x42f170) and firing (player_weapon_fire 0x458ed0), by the weapon's reload time, four
+      weapons by their id. Destroyed things (actor_destroy 0x41a2c0, the user: buildings
+      blowing up on their own do no area damage) by their max health and distance. All 12 weapons fired by script (unlock cheat, the menu's arrows)
 
 - [x] Debug cheats (`cheats.rs`, 2026-10-27): `win`, `lose`, `health`, `ammo` by name in
       FCOP_INPUT and on Shift+F1...F4 in a `--features cheats` build. Ideas: invulnerable

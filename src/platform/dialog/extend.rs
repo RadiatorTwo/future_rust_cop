@@ -132,6 +132,12 @@ const VSYNC: u32 = FIRST_OURS + 32;
 const SHOW_FPS: u32 = FIRST_OURS + 33;
 /// Advanced Graphics: the 3D picture's depth test (`zbuffer.rs`).
 const DEPTH_BUFFER: u32 = FIRST_OURS + 34;
+/// The Gamepad dialog: each player's vibration (`rumble.rs`), below that player's column.
+const VIBRATION: [u32; 2] = [FIRST_OURS + 36, FIRST_OURS + 37];
+/// Below them: Advanced Rumble (ours: explosions, firing).
+const ADVANCED_RUMBLE: [u32; 2] = [FIRST_OURS + 38, FIRST_OURS + 39];
+/// The Controller dialog's OK and Cancel (moved down with the dialog for the second row).
+const CONTROLLER_OK_CANCEL: [u32; 2] = [1027, 1028];
 /// The Controller dialog's "Player1" / "Player2 " titles.
 const PLAYER_TITLES: [u32; 2] = [1025, 1154];
 
@@ -235,6 +241,18 @@ pub fn adjust(template: u32, t: &mut Template) {
         t.items.push(item);
         let item = Item { class: Class::Button, id: PS1_PROFILE, text: "DualSense (PS1)".into(), style, ex_style: 0, rect: [r[0], r[1] + 60, r[2], r[3]] };
         t.items.push(item);
+    }
+    if template == crate::platform::gamepad::CONTROLLER && pad {
+        // below each column's last binding (Camera Key, y 210...223), auto check boxes, a row
+        // each; the dialog a row taller, OK and Cancel down with its bottom
+        for ((v, a), x) in VIBRATION.into_iter().zip(ADVANCED_RUMBLE).zip([51, 235]) {
+            t.items.push(Item { class: Class::Button, id: v, text: "Vibration".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 225, 110, 10] });
+            t.items.push(Item { class: Class::Button, id: a, text: "Advanced Rumble".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 237, 110, 10] });
+        }
+        for i in t.items.iter_mut().filter(|i| CONTROLLER_OK_CANCEL.contains(&i.id)) {
+            i.rect[1] += 12;
+        }
+        t.rect[3] += 12;
     }
     if template == JOIN {
         let Some(g) = t.items.iter().find(|i| i.id == JOIN_STATUS).map(|i| i.rect) else { return };
@@ -386,6 +404,16 @@ pub fn init(d: &mut Dialog) {
         for (id, text) in PLAYER_TITLES.into_iter().zip(["Gamepad 1", "Gamepad 2"]) {
             if let Some(c) = d.control(id) {
                 c.text = text.into();
+            }
+        }
+        for (p, id) in VIBRATION.into_iter().enumerate() {
+            if let Some(c) = d.control(id) {
+                c.check = crate::platform::rumble::enabled(p) as u32;
+            }
+        }
+        for (p, id) in ADVANCED_RUMBLE.into_iter().enumerate() {
+            if let Some(c) = d.control(id) {
+                c.check = crate::platform::rumble::advanced(p) as u32;
             }
         }
     }
@@ -568,6 +596,14 @@ pub fn command(d: &mut Dialog, id: u32) -> Option<After> {
             mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::XBOX_CHOICE);
             Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::xbox_profile(), 14]))
         }
+        // switched on: the small motor for a moment, as the PS1's options menu does
+        id if VIBRATION.contains(&id) => {
+            let p = (id == VIBRATION[1]) as usize;
+            if d.control(id).is_some_and(|c| c.check != 0) {
+                crate::platform::rumble::feedback(p);
+            }
+            None
+        }
         PS1_PROFILE => {
             mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::PS1_CHOICE);
             Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::ps1_profile(), 14]))
@@ -593,6 +629,16 @@ pub fn join_address() -> String {
 }
 
 pub fn ok(d: &mut Dialog) {
+    for (p, id) in VIBRATION.into_iter().enumerate() {
+        if let Some(on) = d.control(id).map(|c| c.check != 0) {
+            crate::platform::rumble::set_enabled(p, on);
+        }
+    }
+    for (p, id) in ADVANCED_RUMBLE.into_iter().enumerate() {
+        if let Some(on) = d.control(id).map(|c| c.check != 0) {
+            crate::platform::rumble::set_advanced(p, on);
+        }
+    }
     if d.template == PREFERENCES {
         let chosen = d.control(RENDERER).and_then(|c| match &c.kind {
             Kind::Combo { items, sel, .. } => items.get(*sel as usize).map(|i| i.0.clone()),

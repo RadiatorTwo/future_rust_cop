@@ -195,6 +195,15 @@ The default layout (Xbox controller):
 
 The sticks are analog: push them a little and the robot moves slowly. (Not in network games.)
 
+The pads vibrate as on the PlayStation: lightly while the robot transforms, and strongly when
+it is hit, fading out again. Each player can switch it off with the "Vibration" box in the
+Gamepad dialog.
+
+"Advanced Rumble" (off at first, below Vibration) adds effects the PlayStation version did not
+have: explosions nearby, stronger the closer they are, and a kick when you fire. Enemies,
+buildings and towers that blow up rumble too, bigger ones harder. Fast guns
+buzz lightly, slow launchers give a heavy thump.
+
 In menus and dialogs, the D-pad or left stick moves, A selects and B goes back.
 
 ## Network play
