@@ -33,7 +33,7 @@ using [iced-x86] and [Cranelift]. Everything the game expects from Windows and D
 - [Network play](#network-play)
 - [Replacement textures](#replacement-textures)
 - [Sounds export](#sounds-export)
-- [Windows launcher](#windows-launcher)
+- [Launcher](#launcher)
 - [Building](#building)
 
 ## How to play
@@ -61,8 +61,8 @@ using [iced-x86] and [Cranelift]. Everything the game expects from Windows and D
    | B | the CD itself | copy everything on it into `game_files` |
    | C | the game installed on your PC | copy the game's folder into `game_files` |
 
-3. **Start** `fcop.exe` (Linux: run `./fcop` in its folder). On Windows you can also use
-   the [launcher](#windows-launcher) `fcop-launcher.exe`.
+3. **Start** `fcop.exe` (Linux: run `./fcop` in its folder). You can also use
+   the [launcher](#launcher) `fcop-launcher.exe` (Linux: `fcop-launcher`).
 
 On the first start fcop finds the game, checks it and sorts out what it needs:
 
@@ -232,7 +232,7 @@ Only one controller navigates at a time: another can take over when the current 
 releases its menu controls or disconnects. Gameplay assignments are unchanged.
 
 If Steam Input exposes both an emulated controller and the physical Sony controller, try
-**Steam Input: prefer non-Sony controllers** in the Windows launcher's **Gamepad** tab.
+**Steam Input: prefer non-Sony controllers** in the launcher's **Gamepad** tab.
 Close the game, enable the option, press **Save**, and launch again. It is off by default.
 When enabled, it hides recognized Sony devices whenever any non-Sony gamepad is detected;
 this is a workaround, not automatic device pairing, and can hide a genuine second Sony
@@ -340,7 +340,7 @@ Run `fcop export-sounds` in a terminal in fcop's folder. It saves all sound effe
 and music of the game to `game_files/Sounds` as WAV files. `sounds.txt` lists which missions
 use each sound.
 
-## Windows launcher
+## Launcher
 
 The launcher, autosave, the menu music from the PC missions and the
 gamepad device choice and secondary bindings come from [FlukieL's fork](https://github.com/FlukieL/future_rust_cop).
@@ -352,7 +352,7 @@ gamepad device choice and secondary bindings come from [FlukieL's fork](https://
   </tr>
 </table>
 
-`fcop-launcher.exe` (beside `fcop.exe`) installs the game from a PC disc image (images
+`fcop-launcher.exe` beside `fcop.exe` (Linux: `fcop-launcher` beside `fcop`; not in the macOS app) installs the game from a PC disc image (images
 beside it are found by themselves; the image is never moved or changed), sets the game's
 options and starts it. Using it is optional: `fcop.exe` alone works as before.
 

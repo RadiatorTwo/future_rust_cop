@@ -801,7 +801,7 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `alternative_menu.rs` (`FCOP_ALT_MENU=1`) and `progress_stats.rs` (`progress_stats.json`):
   an experimental shell around the main menu, hidden (not in the launcher, off at start). `fcop-launcher` (`launcher/`, its own crate
   and workspace with egui 0.38, using `fcop::launcher` / `setup`; `theme.rs` the menu's look:
-  navy, pill buttons with a glow, Orbitron (OFL) for titles; `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; Windows only): it
+  navy, pill buttons with a glow, Orbitron (OFL) for titles; `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; in the Windows and Linux releases, not in the macOS app): it
   installs from an image, edits registry.txt (Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`; its version in `launcher/Cargo.toml` too. `fcop --cache-only` /
   `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
   up and compiles as before (the fork made Windows need the launcher; the user kept ours).
@@ -813,7 +813,7 @@ distributions; ALSA and libudev headers from apt) and macos-latest (Apple Silico
 hand: `gh workflow run build.yml`), not at every push (the macOS release file is the app,
 `tools/macos-app.sh`); `.github/workflows/macos-app.yml` builds the app when started by hand
 (`gh workflow run macos-app.yml --ref <branch>`), not at every push, kept as the run's artifact `fcop-macos-app-<sha>`; a tag also makes a GitHub release with `fcop-<tag>-windows-x64.zip` and
-`fcop-<tag>-linux-x64.tar.gz`, `fcop-<tag>-macos-arm64.dmg` (the app beside a link to /Applications: from Downloads it is translocated and macOS never starts it) (the program, README, LICENSE, `game_files/README.txt`).
+`fcop-<tag>-linux-x64.tar.gz`, `fcop-<tag>-macos-arm64.dmg` (the app beside a link to /Applications: from Downloads it is translocated and macOS never starts it) (the program, on Windows and Linux the launcher, README, LICENSE, `game_files/README.txt`).
 Version in Cargo.toml.
 macOS (Apple Silicon, first built 2026-11-24): windows only on the main thread, so the game runs
 there (main.rs), its 256 MB stack from `build.rs` (`-stack_size`); 16 KB pages (`Memory::map`

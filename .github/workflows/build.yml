@@ -50,11 +50,13 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build the launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
       - name: Package
         run: |
           name="fcop-$VERSION-linux-x64"
           mkdir "$name"
-          cp target/release/fcop README.md LICENSE "$name"
+          cp target/release/fcop launcher/target/release/fcop-launcher README.md LICENSE "$name"
           cp -r dist/game_files "$name"
           tar czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
