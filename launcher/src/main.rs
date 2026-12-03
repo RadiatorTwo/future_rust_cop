@@ -718,7 +718,11 @@ impl eframe::App for App {
                     self.status = s;
                     self.busy = false;
                 }
-                Msg::Launched => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Msg::Launched => {
+                    // the game runs on its own: the launcher's work is done, so closing is not held back
+                    self.busy = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 Msg::Discovered(p) => {
                     if self.settings.iso.is_empty() {
                         self.settings.iso = p.display().to_string();
@@ -727,7 +731,7 @@ impl eframe::App for App {
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.busy && self.status != "Launched" {
+            if self.busy {
                 // the game starts or a tool runs: closing waits for it
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.status = "Please wait until this is done.".into();
