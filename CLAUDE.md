@@ -251,6 +251,40 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
 - Hooks: `platform::HOOKS` lists game functions replaced by Rust functions; `jit.rs` compiles
   the original as `G_x` and makes `F_x` call `rt_hook`; the hook runs the original with
   `rt::call_original` (return address on the guest stack, its `ret` pops it).
+- `rumble.rs`: gamepad vibration as the PS1 version's (issue #62; the PC's DirectInput
+  effects are never played). From the PS1 EXE (SLUS_007.39, MIPS; `examples/iso.rs <image>
+  SLUS_007.39 <out>` copies it out of the user's PS1 image): only three places turn a motor
+  on: the transform (0x80055cdc, small while data +0xc0 is not 0, after robot_physics
+  0x442120, hooked in `dinput`), damage (h += amount * 5120 / max health, 0...450: hook of
+  robot_damage 0x446720, our own h, as the PC's +0xa2 is never lowered) and the camera's
+  tail (0x800572b8, missing in the PC's robot_camera 0x4456a0: h -= 2 dt, large = h + 90
+  while state 4, else 0 at h <= 0; skipped with a special camera: data +0x311 > 0 and
+  [0x511c08] 0), plus the Vibration box switched on (small for a moment). Each request holds
+  1 s (the PS1's deadline, 300 clock units); pause (state 8) stops all. A +0xa2 of 0 sets
+  h to 0 (new robot data). `dinput::send_rumble` at every pump: per pad the players reading
+  it (`connected`, only the local one in a network game), small = weak motor full, large =
+  strong motor large / 255: gilrs effects (strong and weak, played at gain 0 and their gain
+  set; on Windows the two swapped, `dinput::swap_motors`: an Xbox One Elite 045e:02e3 ran
+  gilrs' strong effect on its small motor, `FCOP_RUMBLE_SWAP=0/1` overrides;
+  `FCOP_RUMBLE_TEST=1` runs each pad's motors alone in turn, logged), the DualSense by output report (`dualsense::Output`: USB 0x02, Bluetooth 0x31 with
+  CRC-32; vibration v2 flag for firmware 2.24+). REG_DWORD `Vibration` / `Vibration2`
+  (players 1 / 2, default on), boxes in the Gamepad dialog; `FCOP_VIBRATION=0/1`,
+  `FCOP_RUMBLE_LOG=1`. Advanced Rumble (ours, REG_DWORD `AdvancedRumble` / `AdvancedRumble2`,
+  default off, second row of boxes, `FCOP_ADVANCED_RUMBLE=0/1`): fading pulses on top (max
+  per motor, 8 per player): explosions by the hook of area_damage 0x42f170(&pos, damage,
+  radius, source) (the game's XZ distance; full within the radius, nothing at 2 radii (4: shells hitting a wall
+  out of sight rumbled);
+  M2C: enemy shells 50 / 13104, own mortar 200 / 26208; destroyed things by the hook of
+  actor_destroy 0x41a2c0(actor, show): death effect +0x20 not 0, not a projectile (kind +0x16
+  2, 7, 0xf), strength by max health, full within 6 cells, nothing at 24: buildings blowing
+  up on their own do no area damage), shots by the hook of
+  player_weapon_fire 0x458ed0(actor, slot) (fired: reload timer +0x78 up, or ammo +0x84 /
+  +0x8a changed: the Mini-Gun has no reload time; strength by slot and reload, a few
+  weapons by their id (data +0x90 + slot): Concussion Beam 18, Plasma Flare 33, Pop-Up Mines
+  34, Shockwave Generator 35; the ids and reloads of all 12 in `rumble::shot`, measured with
+  the `unlock` cheat and the menu's weapon arrows (162,369 / 162,418 / 162,467)). Transform on PC: Action + Change Target held (X + S here).
+  Community reference with emulator traces: `FutureCop-PS1-Rumble-Reference/` (not ours to
+  commit).
 - `menupad.rs`: menus by gamepad (issue #8). The main menu knows only the mouse: the window
   procedure passes WM_MOUSEMOVE to 0x40bb40 and buttons to 0x40bbe0, which test the items of
   the menu [0x511e44] (4 panels: items +0xc, count +0x10; item 0x2c bytes: x +8, y +0xc,

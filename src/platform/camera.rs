@@ -67,11 +67,14 @@ fn player_of(actor: u32) -> Option<usize> {
 pub fn robot_camera(c: &mut Cpu) {
     let m = mem();
     let actor = m.rd32(c.r[ESP] + 4);
+    let dt = m.rd32(c.r[ESP] + 8) as i32;
     let data = m.rd32(actor + 0xac);
     let Some(p) = player_of(actor) else { return call_original(c, ROBOT_CAMERA.at()) };
     let before = m.rd32(data + MODE) & 0xff;
     let timer = m.rd16(data + KEY_TIMER) as i16;
     call_original(c, ROBOT_CAMERA.at());
+    // the PS1 camera's tail: the damage vibration (`rumble.rs`)
+    super::rumble::camera(actor, dt);
     let after = m.rd32(data + MODE) & 0xff;
     // a press sets the timer up again (it only runs down otherwise)
     let pressed = m.rd16(data + KEY_TIMER) as i16 > timer;

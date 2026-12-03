@@ -297,9 +297,133 @@ fn update() {
     let was = pads.first().is_some_and(|e| e.pad.start);
     let start = now.first().is_some_and(|e| e.pad.start);
     *pads = now;
+    send_rumble(&pads);
     if was != start {
         *START.lock().unwrap() = Some(start);
     }
+}
+
+/// A gilrs pad's vibration: its id, a strong and a weak effect (played all the time, their gain
+/// is the motor; None without force feedback), what was sent last.
+type PadEffects = (usize, Option<[gilrs::ff::Effect; 2]>, (u8, u8));
+
+thread_local! {
+    static EFFECTS: RefCell<Vec<PadEffects>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Each pad's motors (`rumble.rs`: weak, strong 0...255): those of the players here that read
+/// it (as `connected` gives the game's pads), the stronger of each.
+fn send_rumble(pads: &[Entry]) {
+    if let Some(test) = rumble_test() {
+        for e in pads {
+            match e.id {
+                #[cfg(windows)]
+                Some(id) if id >= HID_IDS => super::dualsense::set_rumble(id - HID_IDS, test.0, test.1),
+                Some(id) => gilrs_rumble(id, test.0, test.1),
+                None => {}
+            }
+        }
+        return;
+    }
+    let wanted: Vec<(u8, u8)> = (0..pads.len())
+        .map(|k| {
+            (0..2usize)
+                .filter(|&p| super::rumble::local(p) && connected(pads, p as u32) == Some(k))
+                .map(super::rumble::motors)
+                .fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)))
+        })
+        .collect();
+    for (e, &(small, large)) in pads.iter().zip(&wanted) {
+        match e.id {
+            #[cfg(windows)]
+            Some(id) if id >= HID_IDS => super::dualsense::set_rumble(id - HID_IDS, small, large),
+            Some(id) => gilrs_rumble(id, small, large),
+            None => {}
+        }
+    }
+}
+
+/// `FCOP_RUMBLE_TEST=1`: every pad's motors one after the other, 2 s each with 1 s rest between
+/// (strong alone, then weak alone), logged, the game's own left out: which motor is which.
+fn rumble_test() -> Option<(u8, u8)> {
+    static START: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+    static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+    let start = (*START.get_or_init(|| std::env::var("FCOP_RUMBLE_TEST").is_ok_and(|v| v != "0").then(std::time::Instant::now)))?;
+    let phase = (start.elapsed().as_millis() / 1000 % 6) as u32;
+    let (motors, what) = match phase {
+        0 | 1 => ((0, 255), "strong (the big motor, deep rumble) alone"),
+        3 | 4 => ((255, 0), "weak (the small motor, high buzz) alone"),
+        _ => ((0, 0), "off"),
+    };
+    if SHOWN.swap(phase, std::sync::atomic::Ordering::Relaxed) != phase && phase != 1 && phase != 4 {
+        log!("rumble test: {what}");
+    }
+    Some(motors)
+}
+
+/// Whether gilrs' strong and weak effects reach the pad the other way round: on Windows
+/// (Windows.Gaming.Input) a Microsoft Xbox One Elite pad (045e:02e3) ran gilrs' strong effect
+/// on its small, high motor and the weak one on the big, deep motor (the user, 2026-12-03, with
+/// `FCOP_RUMBLE_TEST`), so there both are swapped. `FCOP_RUMBLE_SWAP=0/1` overrides.
+fn swap_motors() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| match std::env::var("FCOP_RUMBLE_SWAP") {
+        Ok(v) => v != "0",
+        Err(_) => cfg!(windows),
+    })
+}
+
+/// gilrs' force feedback (Windows.Gaming.Input, evdev, IOKit): each motor's gain its value / 255.
+/// Effects made at a pad's first vibration; none for pads without force feedback.
+fn gilrs_rumble(id: usize, small: u8, large: u8) {
+    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat};
+    EFFECTS.with(|fx| {
+        let mut fx = fx.borrow_mut();
+        let k = match fx.iter().position(|e| e.0 == id) {
+            Some(k) => k,
+            None => {
+                if small == 0 && large == 0 {
+                    return;
+                }
+                let made = GILRS.with(|g| {
+                    let mut g = g.borrow_mut();
+                    let g = g.as_mut()?.as_mut()?;
+                    let gid = g.gamepads().find(|(i, _)| usize::from(*i) == id).map(|(i, _)| i)?;
+                    if !g.gamepad(gid).is_ff_supported() {
+                        pad_log!("no force feedback: {}", g.gamepad(gid).name());
+                        return None;
+                    }
+                    let mut make = |kind| {
+                        let e = EffectBuilder::new()
+                            .add_effect(BaseEffect { kind, ..Default::default() })
+                            .repeat(Repeat::Infinitely)
+                            .gamepads(&[gid])
+                            .gain(0.0)
+                            .finish(g)
+                            .ok()?;
+                        e.play().ok()?;
+                        Some(e)
+                    };
+                    Some([make(BaseEffectType::Strong { magnitude: u16::MAX })?, make(BaseEffectType::Weak { magnitude: u16::MAX })?])
+                });
+                fx.push((id, made, (0, 0)));
+                fx.len() - 1
+            }
+        };
+        let (_, effects, sent) = &mut fx[k];
+        if *sent == (small, large) {
+            return;
+        }
+        *sent = (small, large);
+        if super::rumble::log_on() {
+            log!("rumble: pad {id} small {small} large {large}");
+        }
+        if let Some([strong, weak]) = effects {
+            let (strong, weak) = if swap_motors() { (weak, strong) } else { (strong, weak) };
+            let _ = strong.set_gain(large as f32 / 255.0);
+            let _ = weak.set_gain(small as f32 / 255.0);
+        }
+    });
 }
 
 /// All pads together, as menus read them (`menupad`): buttons held on any pad (our numbers),
@@ -1051,9 +1175,12 @@ pub fn robot_physics(c: &mut Cpu) {
     let controls = m.rd32(data + CONTROLS_BITS);
     let analog = (controls & MOVE_BITS != 0).then(|| analog_for(actor, controls)).flatten();
     let before = m.rd16(actor + HEADING) as i32 & 0xfff;
+    let direction = m.rd8(data + 0xc0) as i8;
     let previous = ANALOG_MOVE.replace(analog);
     call_original(c, ROBOT_PHYSICS.at());
     ANALOG_MOVE.set(previous);
+    // the transform's vibration (`rumble.rs`)
+    super::rumble::transform(actor, direction);
 
     let Some(amount) = analog.and_then(|a| a.turn) else { return };
     debug_assert!(controls & TURN_BITS != 0);

@@ -36,6 +36,7 @@ pub mod menumusic;
 pub mod menupad;
 pub mod misc;
 pub mod record;
+pub mod rumble;
 pub mod sample;
 pub mod savestate;
 pub mod shadows;
@@ -778,6 +779,10 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (camera::ROBOT_DRAW, camera::robot_draw),
     (camera::RENDER_HUD, camera::render_hud),
     (dinput::ROBOT_PHYSICS, dinput::robot_physics),
+    (rumble::DAMAGE, rumble::robot_damage),
+    (rumble::AREA_DAMAGE, rumble::area_damage),
+    (rumble::DESTROY, rumble::actor_destroy),
+    (rumble::WEAPON_FIRE, rumble::weapon_fire),
     (dinput::HOVER_MOVE_VECTOR, dinput::hover_move_vector),
     (dinput::WALK_MOVE_VECTOR, dinput::walk_move_vector),
     (dinput::JOY_KEY, dinput::joy_key),

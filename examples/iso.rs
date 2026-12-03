@@ -1,4 +1,5 @@
-//! Lists the files of a CD image: `cargo run --release --example iso -- <file.iso|.bin>`.
+//! Lists the files of a CD image: `cargo run --release --example iso -- <file.iso|.bin>`;
+//! with a file's name (in the top folder) and a path, copies that file out instead.
 
 use fcop::iso::{Entry, Iso};
 
@@ -12,8 +13,15 @@ fn show(iso: &mut Iso, dir: &Entry, indent: usize) {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: iso <image>");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let path = args.first().expect("usage: iso <image> [<name> <out>]");
     let mut iso = Iso::open(path.as_ref()).expect("not a CD image");
     let root = iso.root();
+    if let [_, name, out] = args.as_slice() {
+        let f = iso.get(&root, name).expect("no such file");
+        let mut w = std::fs::File::create(out).expect("cannot write");
+        iso.read(&f, &mut w).expect("cannot read the image");
+        return;
+    }
     show(&mut iso, &root, 0);
 }
