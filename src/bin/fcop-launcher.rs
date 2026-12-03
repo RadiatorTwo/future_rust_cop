@@ -57,7 +57,10 @@ mod windows {
     const SFX_VOLUME: i32 = 138;
     const MUSIC_VOLUME: i32 = 139;
     const MOVIE_VOLUME: i32 = 140;
-    const ALT_MENU: i32 = 141;
+    /// Player 2's vibration and both players' Advanced Rumble (RUMBLE is player 1's vibration).
+    const RUMBLE2: i32 = 142;
+    const ADVANCED_RUMBLE: i32 = 143;
+    const ADVANCED_RUMBLE2: i32 = 144;
     /// Trackbar TBM_GETPOS is WM_USER.
     const TBM_GETPOS: u32 = WM_USER;
     const FINISHED: u32 = WM_APP + 1;
@@ -69,6 +72,51 @@ mod windows {
     static GAME_SETTINGS_LOADED: AtomicBool = AtomicBool::new(false);
     static BRUSH: AtomicIsize = AtomicIsize::new(0);
     static TAB: AtomicIsize = AtomicIsize::new(0);
+    /// The Resolution list's values (REG_DWORD RenderSize: w << 16 | h, 0 the window's size).
+    static RESOLUTIONS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    /// The primary display's size and its modes from 640x480 up, largest first (as the game's
+    /// Preferences list them, `window::display_modes`).
+    fn display_modes() -> ((u32, u32), Vec<(u32, u32)>) {
+        let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        let desktop = if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) } != 0 {
+            (mode.dmPelsWidth, mode.dmPelsHeight)
+        } else {
+            (1280, 960)
+        };
+        let mut modes = Vec::new();
+        let mut n = 0;
+        while unsafe { EnumDisplaySettingsW(std::ptr::null(), n, &mut mode) } != 0 {
+            let size = (mode.dmPelsWidth, mode.dmPelsHeight);
+            if size.0 >= 640 && size.1 >= 480 {
+                modes.push(size);
+            }
+            n += 1;
+        }
+        modes.sort_unstable_by(|a, b| b.cmp(a));
+        modes.dedup();
+        (desktop, modes)
+    }
+
+    /// Fill the Resolution list and select `current` (added when the display does not offer it).
+    unsafe fn fill_resolutions(hwnd: HWND, current: u32) {
+        let (desktop, modes) = display_modes();
+        let mut items = vec![(format!("Desktop ({}x{})", desktop.0, desktop.1), 0)];
+        items.extend(modes.iter().map(|&(w, h)| (format!("{w}x{h}"), w << 16 | h)));
+        if current != 0 && !items.iter().any(|i| i.1 == current) {
+            items.push((format!("{}x{}", current >> 16, current & 0xffff), current));
+        }
+        unsafe {
+            let control = GetDlgItem(hwnd, RESOLUTION);
+            SendMessageW(control, CB_RESETCONTENT, 0, 0);
+            for (name, _) in &items {
+                SendMessageW(control, CB_ADDSTRING, 0, wide(name).as_ptr() as isize);
+            }
+            select(hwnd, RESOLUTION, items.iter().position(|i| i.1 == current).unwrap_or(0));
+        }
+        *RESOLUTIONS.lock().unwrap() = items.into_iter().map(|i| i.1).collect();
+    }
     static INPUT_BRUSH: AtomicIsize = AtomicIsize::new(0);
     static ANIMATION: AtomicIsize = AtomicIsize::new(0);
     static MUSIC_TRACKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -83,10 +131,10 @@ mod windows {
     const MUTED: u32 = 0x00ccad80;
     const TAB_NAMES: [&str; 6] = ["GENERAL", "VIDEO", "AUDIO", "GAMEPAD", "SAVES", "TOOLS"];
     const TAB_CONTROLS: [&[i32]; 6] = [
-        &[ISO, BROWSE_ISO, MODERN, ALT_MENU, SKIP_INTRO, 200],
+        &[ISO, BROWSE_ISO, MODERN, SKIP_INTRO, 200],
         &[RESOLUTION, FRAME_RATE, MSAA, FILTER, VSYNC, FPS, FULLSCREEN, 201, 202, 203, 204],
         &[MUSIC, MUSIC_PATH, BROWSE_MUSIC, MUSIC_LIST, SFX_VOLUME, MUSIC_VOLUME, MOVIE_VOLUME, 210, 211, 212, 213, 214],
-        &[RUMBLE, STEAM_INPUT, PAD_LOG, RESET_PAD, 205, 209],
+        &[RUMBLE, RUMBLE2, ADVANCED_RUMBLE, ADVANCED_RUMBLE2, STEAM_INPUT, PAD_LOG, RESET_PAD, 205, 209],
         &[BACKUP, BACKUPS, RESTORE, OPEN_FOLDER, GAME_DATA, 206],
         &[EXPORT_TEXTURES, IMPORT_TEXTURES, EXPORT_SOUNDS, 207, 208],
     ];
@@ -144,7 +192,8 @@ mod windows {
                 music_enabled: checked(hwnd, MUSIC),
                 music_path: text(GetDlgItem(hwnd, MUSIC_PATH)),
                 modern_ui: checked(hwnd, MODERN),
-                alternative_menu: checked(hwnd, ALT_MENU),
+                // the alternative menu shell is hidden (a preview): off, FCOP_ALT_MENU=1 for tests
+                alternative_menu: false,
                 pad_log: checked(hwnd, PAD_LOG),
                 window_position: if IsIconic(hwnd) == 0 {
                     let mut rect: RECT = std::mem::zeroed();
@@ -257,13 +306,12 @@ mod windows {
                 SendMessageW(GetDlgItem(hwnd, id), TBM_SETPOS, 1, value as isize);
             }
             let get = |key: &str, default| values.get(key).copied().unwrap_or(default);
-            let size = get("rendersize", 0);
-            set(GetDlgItem(hwnd, RESOLUTION), &if size == 0 { "window".into() } else { format!("{}x{}", size >> 16, size & 0xffff) });
+            fill_resolutions(hwnd, get("rendersize", 0));
             let rate = get("framerate", 0);
             select(hwnd, FRAME_RATE, fcop::platform::fps::CHOICES.iter().position(|&v| v == rate).unwrap_or(0));
             select(hwnd, MSAA, MSAA_VALUES.iter().position(|&v| v == get("msaa", 4)).unwrap_or(2));
             select(hwnd, FILTER, FILTER_VALUES.iter().position(|&v| v == get("texturefilter", 16)).unwrap_or(5));
-            for (id, key, default) in [(VSYNC, "vsync", 1), (FPS, "showfps", 0), (RUMBLE, "controllervibration", 1), (STEAM_INPUT, "steaminputcompatibility", 0), (FULLSCREEN, "fullscreen", 0), (SKIP_INTRO, "skipintro", 0)] {
+            for (id, key, default) in [(VSYNC, "vsync", 1), (FPS, "showfps", 0), (RUMBLE, "vibration", 1), (RUMBLE2, "vibration2", 1), (ADVANCED_RUMBLE, "advancedrumble", 0), (ADVANCED_RUMBLE2, "advancedrumble2", 0), (STEAM_INPUT, "steaminputcompatibility", 0), (FULLSCREEN, "fullscreen", 0), (SKIP_INTRO, "skipintro", 0)] {
                 check(hwnd, id, get(key, default) & 0xff != 0);
             }
             let mut tracks = MUSIC_TRACKS.lock().unwrap();
@@ -282,18 +330,9 @@ mod windows {
     unsafe fn save_settings(hwnd: HWND) -> Result<(), String> {
         unsafe {
             let updates = if GAME_SETTINGS_LOADED.load(Ordering::Acquire) {
-                let input = text(GetDlgItem(hwnd, RESOLUTION));
-                let size = if input.trim().eq_ignore_ascii_case("window") {
-                    0
-                } else {
-                    let (w, h) = input.trim().split_once(['x', 'X']).ok_or("Resolution must be window or WIDTHxHEIGHT")?;
-                    let w: u32 = w.trim().parse().map_err(|_| "Invalid resolution width")?;
-                    let h: u32 = h.trim().parse().map_err(|_| "Invalid resolution height")?;
-                    if !(320..=65535).contains(&w) || !(200..=65535).contains(&h) {
-                        return Err("Resolution must be at least 320x200 and at most 65535x65535".into());
-                    }
-                    w << 16 | h
-                };
+                let size = usize::try_from(selection(hwnd, RESOLUTION)).ok()
+                    .and_then(|i| RESOLUTIONS.lock().unwrap().get(i).copied())
+                    .ok_or("Select a resolution")?;
                 let choice = |id, values: &[u32]| -> Result<u32, String> {
                     usize::try_from(selection(hwnd, id)).ok().and_then(|i| values.get(i)).copied().ok_or_else(|| "Select a valid video option".into())
                 };
@@ -306,7 +345,10 @@ mod windows {
                     ("VSync", checked(hwnd, VSYNC) as u32),
                     ("ShowFps", checked(hwnd, FPS) as u32),
                     ("Fullscreen", checked(hwnd, FULLSCREEN) as u32),
-                    ("ControllerVibration", checked(hwnd, RUMBLE) as u32),
+                    ("Vibration", checked(hwnd, RUMBLE) as u32),
+                    ("Vibration2", checked(hwnd, RUMBLE2) as u32),
+                    ("AdvancedRumble", checked(hwnd, ADVANCED_RUMBLE) as u32),
+                    ("AdvancedRumble2", checked(hwnd, ADVANCED_RUMBLE2) as u32),
                     ("SteamInputCompatibility", checked(hwnd, STEAM_INPUT) as u32),
                 ].into_iter().map(|(key, value)| (key.to_string(), value)).collect::<Vec<_>>();
                 let tracks = MUSIC_TRACKS.lock().unwrap();
@@ -711,8 +753,7 @@ mod windows {
             child("EDIT", &saved.iso, WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, ISO, 20, 115, 490, 25);
             button("Browse...", BROWSE_ISO, 520, 115, 110);
             child("BUTTON", "Modern dialogs (preview)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, MODERN, 20, 155, 600, 24);
-            child("BUTTON", "Alternative menu shell (widescreen preview)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, ALT_MENU, 20, 190, 600, 24);
-            child("BUTTON", "Skip intro videos", WS_TABSTOP | BS_AUTOCHECKBOX as u32, SKIP_INTRO, 20, 225, 250, 24);
+            child("BUTTON", "Skip intro videos", WS_TABSTOP | BS_AUTOCHECKBOX as u32, SKIP_INTRO, 20, 190, 250, 24);
 
             for (id, label_id, label, y) in [
                 (SFX_VOLUME, 212, "Sound effects", 90),
@@ -732,10 +773,9 @@ mod windows {
             child("STATIC", "Close the game and press Save to apply audio settings.", 0, 211, 20, 435, 610, 24);
             check(hwnd, MUSIC, saved.music_enabled);
             check(hwnd, MODERN, saved.modern_ui);
-            check(hwnd, ALT_MENU, saved.alternative_menu);
 
-            child("STATIC", "Resolution (window or WIDTHxHEIGHT)", 0, 201, 20, 100, 280, 22);
-            child("EDIT", "window", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32, RESOLUTION, 320, 100, 180, 25);
+            child("STATIC", "Resolution", 0, 201, 20, 100, 280, 22);
+            dropdown(RESOLUTION, 320, 100, 180);
             child("STATIC", "Frame rate limit", 0, 202, 20, 140, 250, 22);
             dropdown(FRAME_RATE, 320, 140, 180);
             combo(hwnd, FRAME_RATE, &["Original (37.5)", "60", "75", "100", "120", "144", "165", "240", "300", "Unlimited"], 0);
@@ -749,13 +789,16 @@ mod windows {
             child("BUTTON", "Show frame rate", WS_TABSTOP | BS_AUTOCHECKBOX as u32, FPS, 220, 265, 200, 24);
             child("BUTTON", "Fullscreen", WS_TABSTOP | BS_AUTOCHECKBOX as u32, FULLSCREEN, 20, 300, 180, 24);
 
-            child("BUTTON", "Controller vibration", WS_TABSTOP | BS_AUTOCHECKBOX as u32, RUMBLE, 20, 100, 300, 24);
-            child("BUTTON", "Steam Input: prefer non-Sony controllers", WS_TABSTOP | BS_AUTOCHECKBOX as u32, STEAM_INPUT, 20, 135, 500, 24);
-            child("STATIC", "When another controller is present, Sony devices are hidden. Restart the game.", 0, 209, 20, 165, 600, 42);
-            child("BUTTON", "Controller diagnostics (write to fcop.log)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, PAD_LOG, 20, 215, 500, 24);
+            child("BUTTON", "Vibration (player 1)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, RUMBLE, 20, 100, 280, 24);
+            child("BUTTON", "Vibration (player 2)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, RUMBLE2, 320, 100, 280, 24);
+            child("BUTTON", "Advanced Rumble (player 1)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, ADVANCED_RUMBLE, 20, 130, 280, 24);
+            child("BUTTON", "Advanced Rumble (player 2)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, ADVANCED_RUMBLE2, 320, 130, 280, 24);
+            child("BUTTON", "Steam Input: prefer non-Sony controllers", WS_TABSTOP | BS_AUTOCHECKBOX as u32, STEAM_INPUT, 20, 170, 500, 24);
+            child("STATIC", "When another controller is present, Sony devices are hidden. Restart the game.", 0, 209, 20, 200, 600, 42);
+            child("BUTTON", "Controller diagnostics (write to fcop.log)", WS_TABSTOP | BS_AUTOCHECKBOX as u32, PAD_LOG, 20, 250, 500, 24);
             check(hwnd, PAD_LOG, saved.pad_log);
-            button("Reset gamepad bindings...", RESET_PAD, 20, 255, 230);
-            child("STATIC", "Configure individual bindings in the game.", 0, 205, 20, 295, 400, 22);
+            button("Reset gamepad bindings...", RESET_PAD, 20, 290, 230);
+            child("STATIC", "Configure individual bindings in the game.", 0, 205, 20, 330, 400, 22);
 
             button("Back up files", BACKUP, 20, 100, 145);
             dropdown(BACKUPS, 175, 100, 265);

@@ -122,7 +122,7 @@ impl Settings {
         if self.pad_log {
             cmd.env("FCOP_PAD_LOG", "1");
         }
-        for name in ["FCOP_MSAA", "FCOP_FILTER", "FCOP_VSYNC", "FCOP_STATS", "FCOP_RUMBLE", "FCOP_SWAP_PADS", "FCOP_SKIP_INTRO", "FCOP_WINDOW"] {
+        for name in ["FCOP_MSAA", "FCOP_FILTER", "FCOP_VSYNC", "FCOP_STATS", "FCOP_VIBRATION", "FCOP_ADVANCED_RUMBLE", "FCOP_SWAP_PADS", "FCOP_SKIP_INTRO", "FCOP_WINDOW"] {
             cmd.env_remove(name);
         }
     }
@@ -225,7 +225,8 @@ pub fn game_data_report(game: &Path) -> std::io::Result<String> {
     for (name, key) in [
         ("Anti-aliasing (MSAA)", "msaa"), ("Texture filtering", "texturefilter"),
         ("V-Sync", "vsync"), ("Show FPS", "showfps"),
-        ("Vibration", "controllervibration"), ("Swap controllers", "swapcontrollers"),
+        ("Vibration (player 1)", "vibration"), ("Vibration (player 2)", "vibration2"),
+        ("Advanced Rumble (player 1)", "advancedrumble"), ("Advanced Rumble (player 2)", "advancedrumble2"), ("Swap controllers", "swapcontrollers"),
     ] {
         match values.get(key) {
             Some(value) => out.push_str(&format!("{name}: {value}\n")),

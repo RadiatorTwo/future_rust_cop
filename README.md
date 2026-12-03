@@ -342,7 +342,7 @@ use each sound.
 
 ## Windows launcher
 
-The launcher, autosave, the menu music from the PC missions, the alternative menu and the
+The launcher, autosave, the menu music from the PC missions and the
 gamepad device choice and secondary bindings come from [FlukieL's fork](https://github.com/FlukieL/future_rust_cop).
 
 <table>
@@ -371,7 +371,7 @@ must be writable.
 Game preferences are read from `game_files/FCopLAPD/registry.txt`. Close the game, then
 select **Save** beside Play to save the launcher choices and game settings from all sections.
 **Reload game settings** discards unsaved game-setting edits and reads the file again. Video options
-include resolution (`window` or `WIDTHxHEIGHT`), frame-rate limit, fullscreen, V-Sync,
+include resolution (the desktop's or one of the display's modes), frame-rate limit, fullscreen, V-Sync,
 anti-aliasing and filtering. General includes skip intro; Gamepad includes vibration.
 Configure individual gamepad bindings in the game.
 
@@ -393,27 +393,9 @@ backup first. Close the game before backing up, restoring or resetting bindings.
 The launcher currently supports Windows. Its **Modern dialogs (preview)** option changes
 the presentation of game dialogs while retaining their existing layout and actions.
 
-The separate **Alternative menu shell (widescreen preview)** option adds an experimental
-native shell around the original main menu. Select it in General and press Play or Save;
-it is off by default. Use the tabs or controller shoulder buttons to switch between Mission,
-Loadout, Multiplayer, Settings, Stats and the Classic fallback. These experimental views reuse
-regions of the original menu at their original positions; they are not yet fully redesigned.
-The side panels are visible on widescreen displays and show the current mode,
-selected missions and levels, and the highest unlocked Crime War mission and Precinct
-Assault level for the selected map. The Stats tab has Crime War and Precinct Assault
-subtabs, selectable with the mouse or controller left/right. Crime War shows recorded
-solo wins and losses for the selected mission and win difficulties. Precinct Assault
-shows recorded solo wins, losses and win difficulties for the selected map. Tracking
-begins when each counter is introduced; earlier results cannot be reconstructed.
-Multiplayer results and combat totals are not tracked. Records are installation-wide,
-not per save slot, and are stored separately in
-`game_files/FCopLAPD/progress_stats.json` and included in launcher backups. Original game
-saves are not changed. This is an initial foundation, not yet a redesigned menu or an
-achievements system. Proposed achievements and their tracking requirements are described in
-[`docs/achievements.md`](docs/achievements.md).
-The panel layout and progress model are in
-`src/platform/alternative_menu.rs`. For direct launches, `FCOP_ALT_MENU=1` enables the
-preview and `FCOP_ALT_MENU=0` disables it.
+An experimental alternative menu shell with mission statistics is hidden for now;
+`FCOP_ALT_MENU=1` turns it on for testing (`src/platform/alternative_menu.rs`,
+proposed achievements in [`docs/achievements.md`](docs/achievements.md)).
 
 A complete modern game interface and a fully compilation-free game executable are not yet available.
 

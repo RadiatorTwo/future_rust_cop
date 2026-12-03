@@ -799,9 +799,9 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   each mission and at exit in `autosave.cfg`, loaded at start. `dshow.rs`: REG_DWORD
   `SkipIntro` (Preferences), the credits no longer at quit (Help in the menu offers them).
   `alternative_menu.rs` (`FCOP_ALT_MENU=1`) and `progress_stats.rs` (`progress_stats.json`):
-  an experimental shell around the main menu. `fcop-launcher` (`src/bin/fcop-launcher.rs`,
+  an experimental shell around the main menu, hidden (not in the launcher, off at start). `fcop-launcher` (`src/bin/fcop-launcher.rs`,
   `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; Windows only): it
-  installs from an image, edits registry.txt, runs `fcop --prepare`. `fcop --cache-only` /
+  installs from an image, edits registry.txt (Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`. `fcop --cache-only` /
   `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
   up and compiles as before (the fork made Windows need the launcher; the user kept ours).
 
