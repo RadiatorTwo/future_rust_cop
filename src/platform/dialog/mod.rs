@@ -5,6 +5,7 @@
 //! `extend` can change a dialog before it is built and add our own controls (ids from
 //! `FIRST_OURS`), which we handle ourselves: the game's procedure never sees them.
 
+pub mod controller_glyphs;
 pub mod draw;
 pub mod extend;
 pub mod font;
@@ -13,7 +14,8 @@ pub mod template;
 use super::menupad::PadEvent;
 use super::user32::{self, Msg};
 use super::{Import, ResId, arg, cstr, guest_call, log, mem, put_cstr, resource};
-use crate::rt::Cpu;
+use crate::rt::{call_original, Cpu, ESP};
+use crate::ver::Us;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use template::{Class, Item, Template};
@@ -376,6 +378,27 @@ impl Dialog {
         Notify { dialog: self.hwnd, msg, wp: code | (pos as u32) << 16, lp: c.hwnd }
     }
 
+    /// Move keyboard focus among visible, enabled tab stops.
+    fn focus_next(&mut self, backwards: bool) {
+        let stops: Vec<_> = self.controls.iter().enumerate()
+            .filter(|(_, control)| control.interactive() && control.style & 0x0001_0000 != 0)
+            .map(|(i, _)| i)
+            .collect();
+        if stops.is_empty() {
+            return;
+        }
+        let next = match stops.iter().position(|i| Some(*i) == self.focus) {
+            Some(current) if backwards => (current + stops.len() - 1) % stops.len(),
+            Some(current) => (current + 1) % stops.len(),
+            None if backwards => stops.len() - 1,
+            None => 0,
+        };
+        self.focus = Some(stops[next]);
+        self.pad = None;
+        self.hot = self.focus;
+        self.pressed = None;
+    }
+
     /// Mouse and keyboard input for the topmost dialog.
     fn input(&mut self, m: &Msg, out: &mut Vec<Notify>) {
         if matches!(m.msg, 0x100 | 0x102 | 0x201) {
@@ -468,6 +491,14 @@ impl Dialog {
                 }
             }
             0x100 => match m.wp {
+                0x09 if draw::modern_preview() => {
+                    self.focus_next(user32::key_down(0x10));
+                }
+                0x20 if draw::modern_preview() => {
+                    if let Some(k) = self.focus.filter(|&k| self.controls[k].interactive() && matches!(self.controls[k].kind, Kind::Push { .. } | Kind::Check { .. } | Kind::Radio { .. })) {
+                        self.click(k, out);
+                    }
+                }
                 0x1b => {
                     if let Some(k) = self.button(false) {
                         self.click(k, out);
@@ -969,9 +1000,17 @@ fn run(c: &mut Cpu, mut d: Dialog, param: u32) -> u32 {
             }
             Some(extend::After::Gamepad) => {
                 use crate::platform::gamepad;
-                gamepad::begin(c);
-                open(c, ResId::Id(gamepad::CONTROLLER), gamepad::CONTROLLER_PROC.at(), 0);
-                gamepad::end();
+                let mut secondary = false;
+                loop {
+                    gamepad::select_secondary(secondary);
+                    gamepad::begin(c);
+                    let result = open(c, ResId::Id(gamepad::CONTROLLER), gamepad::CONTROLLER_PROC.at(), 0);
+                    gamepad::end();
+                    if result != extend::GAMEPAD_SECONDARY {
+                        break;
+                    }
+                    secondary = !secondary;
+                }
             }
             None => {}
         }
@@ -1139,6 +1178,77 @@ fn open(c: &mut Cpu, id: ResId, proc_: u32, param: u32) -> u32 {
     show(c, tid, t, proc_, param)
 }
 
+/// Ask which Help resource to open. Returned IDs 10-12 select a resource; 2 cancels.
+pub fn help_choices(c: &mut Cpu) -> u32 {
+    let button = |id, text: &str, y| Item {
+        class: Class::Button,
+        id,
+        text: text.into(),
+        style: WS_VISIBLE | 0x0001_0000,
+        ex_style: 0,
+        rect: [10, y, 160, 14],
+    };
+    let t = Template {
+        style: WS_CAPTION,
+        title: "Help".into(),
+        rect: [0, 0, 180, 86],
+        font: None,
+        items: vec![
+            button(10, "Help Video", 7),
+            button(11, "Credits Video", 25),
+            button(12, "PS1 Manual", 43),
+            button(2, "Cancel", 61),
+        ],
+    };
+    show(c, 0, t, 0, 0)
+}
+
+/// The game's menu Help callback (plays the mode's rules video when its second argument is 0).
+pub const HELP: Us = Us(0x409bf0);
+const VIDEO_PLAY: Us = Us(0x408800);
+const CREDITS_NAME: Us = Us(0x48c8ec);
+const VIDEO_MODE: Us = Us(0x48c894);
+const FULLSCREEN_FLAG: Us = Us(0x4a0060);
+const MANUAL_URL: &str = "https://oldgamesdownload.com/wp-content/uploads/manuals/future-cop-lapd_ps1_manual_en_af1.pdf";
+
+fn open_manual() {
+    use std::process::Command;
+    let r = if cfg!(windows) {
+        Command::new("cmd").args(["/C", "start", "", MANUAL_URL]).spawn()
+    } else {
+        Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(MANUAL_URL).spawn()
+    };
+    if let Err(e) = r {
+        log!("warn: cannot open the manual: {e}");
+    }
+}
+
+/// Hook of the Help callback: choose between the help video, the credits and the PS1 manual.
+pub fn help(c: &mut Cpu) {
+    if mem().rd32(c.r[ESP] + 8) != 0 || user32::main_window() == 0 {
+        call_original(c, HELP.at());
+        return;
+    }
+    match help_choices(c) {
+        10 => call_original(c, HELP.at()),
+        choice => {
+            match choice {
+                11 => {
+                    // as the game's own help video call: same window arguments, credits.mpg
+                    let m = mem();
+                    m.wr32(VIDEO_MODE.at(), 0xffff_ffff);
+                    let flag = if m.rd8(FULLSCREEN_FLAG.at()) != 0 { 0x3c } else { 0x40 };
+                    guest_call(c, VIDEO_PLAY.at(), &[CREDITS_NAME.at(), 0, flag, 0x1e, 0x200, 0x120]);
+                }
+                12 => open_manual(),
+                _ => {}
+            }
+            // the original is not called: emulate its ret
+            c.r[ESP] += 4;
+        }
+    }
+}
+
 /// Build a dialog from template `t` (resource id or one of ours: `tid`) and run it.
 fn show(c: &mut Cpu, tid: u32, t: Template, proc_: u32, param: u32) -> u32 {
     let hwnd = {
@@ -1236,6 +1346,45 @@ fn message_box(c: &mut Cpu) -> u32 {
     }
     let t = Template { style: if title.is_empty() { 0 } else { WS_CAPTION }, title, rect: [0, 0, width, th + 40], font: None, items };
     show(c, 0, t, 0, 0)
+}
+
+#[cfg(test)]
+mod keyboard_focus_tests {
+    use super::*;
+
+    #[test]
+    fn tab_focus_wraps_and_skips_hidden_disabled_and_non_tab_controls() {
+        let button = |id, style| Item {
+            class: Class::Button,
+            id,
+            text: id.to_string(),
+            style,
+            ex_style: 0,
+            rect: [0, id as i32 * 12, 30, 10],
+        };
+        let t = Template {
+            style: 0,
+            title: String::new(),
+            rect: [0, 0, 100, 100],
+            font: None,
+            items: vec![
+                button(1, WS_VISIBLE | 0x0001_0000),
+                button(2, WS_VISIBLE | WS_DISABLED | 0x0001_0000),
+                button(3, 0x0001_0000),
+                button(4, WS_VISIBLE),
+                button(5, WS_VISIBLE | 0x0001_0000),
+            ],
+        };
+        let mut d = Dialog::new(0x00da_0100, 0, 0, &t);
+        d.focus_next(false);
+        assert_eq!(d.focus, Some(0));
+        d.focus_next(false);
+        assert_eq!(d.focus, Some(4));
+        d.focus_next(false);
+        assert_eq!(d.focus, Some(0));
+        d.focus_next(true);
+        assert_eq!(d.focus, Some(4));
+    }
 }
 
 pub const IMPORTS: &[Import] = &[

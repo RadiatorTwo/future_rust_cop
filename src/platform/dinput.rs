@@ -82,8 +82,19 @@ macro_rules! pad_log {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Pad {
     pub stick: [f32; 4],
-    buttons: u32,
-    start: bool,
+    pub(crate) buttons: u32,
+    pub(crate) start: bool,
+}
+
+impl Pad {
+    /// Mapped button mask, for controller diagnostics.
+    pub fn buttons(&self) -> u32 {
+        self.buttons
+    }
+
+    pub fn start_pressed(&self) -> bool {
+        self.start
+    }
 }
 
 /// A connected pad: its state, the buttons pressed since the game last read it (a short press
@@ -94,6 +105,7 @@ struct Entry {
     pressed: u32,
     id: Option<usize>,
     name: String,
+    sony: bool,
 }
 
 /// The connected pads (the scripted one first).
@@ -102,6 +114,97 @@ static PADS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 static START: Mutex<Option<bool>> = Mutex::new(None);
 /// The scripted pad, once FCOP_INPUT has a `pad@` item.
 static SCRIPTED: Mutex<Option<Pad>> = Mutex::new(None);
+
+/// Explicit device IDs, automatic assignment, or the disabled sentinel.
+pub const DISABLED_DEVICE: usize = (u32::MAX - 1) as usize;
+static PLAYER_DEVICES: Mutex<[Option<usize>; 2]> = Mutex::new([None, None]);
+
+pub fn controller_choices() -> (Vec<(String, u32)>, [Option<usize>; 2]) {
+    let pads = PADS.lock().unwrap();
+    let choices = pads.iter().filter_map(|p| {
+        let id = p.id?;
+        let value = u32::try_from(id).ok()?.checked_add(1)?;
+        let display_id = if id >= 0x4000_0000 { id - 0x4000_0000 + 1 } else { id + 1 };
+        Some((format!("{} ({})", p.name, display_id), value))
+    }).collect();
+    (choices, *PLAYER_DEVICES.lock().unwrap())
+}
+
+pub fn set_player_devices(devices: [Option<usize>; 2]) {
+    *PLAYER_DEVICES.lock().unwrap() = devices;
+}
+
+/// Explicit devices never fall back to another controller when disconnected.
+fn assigned(pads: &[Entry], player: usize, choices: [Option<usize>; 2], share_single: bool) -> Option<usize> {
+    if let Some(id) = choices[player] {
+        if id == DISABLED_DEVICE {
+            return None;
+        }
+        return pads.iter().position(|p| p.id == Some(id));
+    }
+    if share_single && pads.len() == 1 && choices[1 - player].is_none() {
+        return Some(0);
+    }
+    let reserved = choices[1 - player].filter(|&id| id != DISABLED_DEVICE);
+    pads.iter().enumerate().filter(|(_, p)| p.id.is_none() || p.id != reserved)
+        .nth(if reserved.is_some() || choices[1 - player] == Some(DISABLED_DEVICE) { 0 } else { player })
+        .map(|(index, _)| index)
+}
+
+fn sony_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["sony", "playstation", "dualshock", "dualsense", "ps5 controller", "ps4 controller"]
+        .iter().any(|part| name.contains(part))
+}
+
+/// Opt-in workaround for Steam Input exposing a mapped device alongside a Sony device.
+#[cfg(windows)]
+static STEAM_INPUT: super::light::Setting =
+    super::light::Setting::with_default("SteamInputCompatibility", "FCOP_STEAM_INPUT", false);
+
+/// In compatibility mode prefer non-Sony mapped devices when both kinds are visible.
+/// This is deliberately opt-in: the devices may instead belong to two different players.
+#[cfg(any(windows, test))]
+fn filter_steam_duplicates(pads: &mut Vec<Entry>, enabled: bool) {
+    if enabled && pads.iter().any(|p| p.id.is_some() && !p.sony) {
+        pads.retain(|p| p.id.is_none() || !p.sony);
+    }
+}
+
+/// Log device-list changes only when controller diagnostics are enabled.
+fn trace_devices(detected: &[Entry], active: &[Entry]) {
+    if !trace() {
+        return;
+    }
+    type Devices = Vec<(Option<usize>, String, bool)>;
+    static LAST: Mutex<Option<(Devices, Devices)>> = Mutex::new(None);
+    let names = |entries: &[Entry]| entries.iter()
+        .map(|entry| (entry.id, entry.name.clone(), entry.sony))
+        .collect::<Devices>();
+    let current = (names(detected), names(active));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref() != Some(&current) {
+        log!("pad devices: detected {:?}; active {:?}", current.0, current.1);
+        *last = Some(current);
+    }
+}
+
+/// Swap the first two connected controllers for both players, without changing their bindings.
+static SWAP_PADS: super::light::Setting = super::light::Setting::with_default("SwapControllers", "FCOP_SWAP_PADS", false);
+
+pub fn controllers_swapped() -> bool {
+    SWAP_PADS.get()
+}
+
+pub fn set_controllers_swapped(swapped: bool) {
+    SWAP_PADS.set(swapped);
+}
+
+fn swap_controllers<T>(pads: &mut [T], swapped: bool) {
+    if swapped && pads.len() >= 2 {
+        pads.swap(0, 1);
+    }
+}
 
 // Analog movement in the current robot-physics call. The original game turns the stick
 // into four bits; the movement-vector hooks below put its magnitude back.
@@ -248,7 +351,7 @@ fn update() {
     let mut pads = PADS.lock().unwrap();
     let pressed_before = |id| pads.iter().find(|e| e.id == id).map_or(0, |e| e.pressed);
     let mut now: Vec<Entry> = scripted
-        .map(|pad| Entry { pad, pressed: pressed_before(None) | pad.buttons, id: None, name: "Scripted pad".to_string() })
+        .map(|pad| Entry { pad, pressed: pressed_before(None) | pad.buttons, id: None, name: "Scripted pad".to_string(), sony: false })
         .into_iter()
         .collect();
     let hid = hid_pads();
@@ -259,11 +362,17 @@ fn update() {
         while let Some(e) = g.next_event() {
             match e.event {
                 gilrs::EventType::Connected => {
-                    let p = g.gamepad(e.id);
-                    pad_log!("connected: {} (USB {:04x}:{:04x})", p.name(), p.vendor_id().unwrap_or(0), p.product_id().unwrap_or(0))
+                    if let Some(p) = g.connected_gamepad(e.id) {
+                        pad_log!("connected: {} (USB {:04x}:{:04x})", p.name(), p.vendor_id().unwrap_or(0), p.product_id().unwrap_or(0));
+                    } else {
+                        pad_log!("connected event for unavailable controller {}", usize::from(e.id));
+                    }
                 }
-                gilrs::EventType::Disconnected => pad_log!("disconnected: {}", g.gamepad(e.id).name()),
+                gilrs::EventType::Disconnected => pad_log!("disconnected controller {}", usize::from(e.id)),
                 ref ev => {
+                    if matches!(ev, gilrs::EventType::ButtonPressed(..) | gilrs::EventType::ButtonReleased(..)) {
+                        pad_log!("event: device {} {:?}", usize::from(e.id), ev);
+                    }
                     if let Some(b) = pressed_by(e.id.into(), ev) {
                         pressed.push((e.id.into(), 1 << b));
                     }
@@ -274,13 +383,46 @@ fn update() {
             let id: usize = id.into();
             let pad = read(&p);
             let new = pressed.iter().filter(|e| e.0 == id).fold(0, |a, e| a | e.1);
-            Entry { pad, pressed: pressed_before(Some(id)) | new | pad.buttons, id: Some(id), name: p.name().to_string() }
+            Entry { pad, pressed: pressed_before(Some(id)) | new | pad.buttons, id: Some(id), name: p.name().to_string(), sony: p.vendor_id() == Some(0x054c) || sony_name(p.name()) }
         }));
     });
     now.extend(hid.into_iter().map(|(n, name, pad, new)| {
         let id = Some(HID_IDS + n);
-        Entry { pad, pressed: pressed_before(id) | new | pad.buttons, id, name: name.to_string() }
+        Entry { pad, pressed: pressed_before(id) | new | pad.buttons, id, name: name.to_string(), sony: true }
     }));
+    #[cfg(windows)]
+    {
+        if trace() {
+            let detected = now.iter().map(|entry| Entry {
+                pad: entry.pad, pressed: entry.pressed, id: entry.id,
+                name: entry.name.clone(), sony: entry.sony,
+            }).collect::<Vec<_>>();
+            filter_steam_duplicates(&mut now, STEAM_INPUT.get());
+            trace_devices(&detected, &now);
+        } else {
+            filter_steam_duplicates(&mut now, STEAM_INPUT.get());
+        }
+    }
+    #[cfg(not(windows))]
+    trace_devices(&now, &now);
+    swap_controllers(&mut now, controllers_swapped());
+    if trace() {
+        // Log what each pad looks like to the game when it changes (sticks in halves).
+        type Seen = Vec<(Option<usize>, u32, bool, [i8; 4])>;
+        static SEEN: Mutex<Seen> = Mutex::new(Vec::new());
+        let current: Seen = now.iter().map(|e| {
+            (e.id, e.pad.buttons, e.pad.start, e.pad.stick.map(|v| (v * 2.0).round() as i8))
+        }).collect();
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if *seen != current {
+            for entry in &current {
+                if !seen.contains(entry) {
+                    log!("pad state: id={:?} buttons={:#06x} start={} sticks(x2)={:?}", entry.0, entry.1, entry.2, entry.3);
+                }
+            }
+            *seen = current;
+        }
+    }
     if super::record::on() {
         // the first real pad (with a press between two reads held for one)
         let e = now.iter().find(|e| e.id.is_some());
@@ -294,8 +436,9 @@ fn update() {
         v[16..].copy_from_slice(&[p.stick[0], -p.stick[1], p.stick[2], -p.stick[3]]);
         super::record::pad(&v);
     }
-    let was = pads.first().is_some_and(|e| e.pad.start);
-    let start = now.first().is_some_and(|e| e.pad.start);
+    let choices = *PLAYER_DEVICES.lock().unwrap();
+    let was = assigned(&pads, 0, choices, false).is_some_and(|k| pads[k].pad.start);
+    let start = assigned(&now, 0, choices, false).is_some_and(|k| now[k].pad.start);
     *pads = now;
     send_rumble(&pads);
     if was != start {
@@ -426,17 +569,47 @@ fn gilrs_rumble(id: usize, small: u8, large: u8) {
     });
 }
 
-/// All pads together, as menus read them (`menupad`): buttons held on any pad (our numbers),
-/// the left stick of the first pad that has it out of its dead zone (y down).
-pub fn menu_state() -> (u32, [f32; 2]) {
+/// The physical controller currently owning menu navigation (including the scripted pad).
+static MENU_OWNER: Mutex<Option<Option<usize>>> = Mutex::new(None);
+const MENU_BUTTONS: u32 = (1 << 2) | (1 << 3) | (0xf << 11);
+
+/// Read exactly one controller until it releases its menu controls. A neutral frame separates
+/// owners, allowing the menu to release any click before another controller takes over.
+fn select_menu_pad_with(pads: &[Entry], owner: &mut Option<Option<usize>>, extra_buttons: u32) -> Pad {
+    let active = |p: &Pad, threshold: f32| {
+        p.start || p.buttons & (MENU_BUTTONS | extra_buttons) != 0
+            || p.stick[0].abs().max(p.stick[1].abs()) >= threshold
+            || (extra_buttons != 0 && p.stick[2].abs().max(p.stick[3].abs()) >= threshold)
+    };
+    if let Some(id) = *owner {
+        if let Some(entry) = pads.iter().find(|entry| entry.id == id) {
+            if active(&entry.pad, 0.35) {
+                return entry.pad;
+            }
+        }
+        *owner = None;
+        return Pad::default();
+    }
+    if let Some(entry) = pads.iter().find(|entry| active(&entry.pad, 0.5)) {
+        *owner = Some(entry.id);
+        return entry.pad;
+    }
+    Pad::default()
+}
+
+#[cfg(test)]
+fn select_menu_pad(pads: &[Entry], owner: &mut Option<Option<usize>>) -> Pad {
+    select_menu_pad_with(pads, owner, 0)
+}
+
+/// A single active controller's menu state. Buttons, stick and Start never come from
+/// different controllers. Extra buttons can claim ownership for alternative menu navigation.
+pub fn menu_state(extra_buttons: u32) -> (Pad, Option<bool>) {
     let pads = PADS.lock().unwrap();
-    let buttons = pads.iter().fold(0, |a, e| a | e.pad.buttons);
-    let stick = pads
-        .iter()
-        .map(|e| [e.pad.stick[0], e.pad.stick[1]])
-        .find(|s| s[0].abs() > AXIS_DEAD_ZONE || s[1].abs() > AXIS_DEAD_ZONE)
-        .unwrap_or_default();
-    (buttons, stick)
+    let mut owner = MENU_OWNER.lock().unwrap();
+    let pad = select_menu_pad_with(&pads, &mut owner, extra_buttons);
+    let sony = owner.and_then(|id| pads.iter().find(|entry| entry.id == id).map(|entry| entry.sony));
+    (pad, sony)
 }
 
 /// Forget the presses the game has not read yet (a dialog used them).
@@ -450,25 +623,31 @@ pub fn forget_presses() {
 /// so pads plugged in later work: with two connected pad i is pad i, one serves both (as the
 /// game shares a single pad), none reads as centred and released.
 fn connected(pads: &[Entry], n: u32) -> Option<usize> {
-    match pads.len() {
-        0 => None,
-        1 => Some(0),
-        _ => Some(n.min(1) as usize),
-    }
+    assigned(pads, n.min(1) as usize, *PLAYER_DEVICES.lock().unwrap(), true)
 }
 
-/// Pad n as the game reads it: its buttons held or pressed since the last read.
+/// Buffered presses are for the slow binding-capture dialog, not gameplay. Replaying
+/// them during normal polling can make an old press appear held after its release.
+fn read_pad_state(entry: &mut Entry, capturing: bool) -> Pad {
+    let mut pad = entry.pad;
+    let pressed = std::mem::take(&mut entry.pressed);
+    if capturing {
+        pad.buttons |= pressed;
+    }
+    pad
+}
+
+/// Pad n as the game reads it. Only binding capture replays buffered presses.
 fn pad(n: u32) -> Pad {
     // fresh on the main thread (the Controller dialog reads from there)
     if GILRS.with(|g| g.borrow().is_some()) {
         update();
     }
+    // Obtain dialog state before locking PADS: dialog handling may clear pending presses.
+    let capturing = super::gamepad::editing() && super::dialog::pad_capture();
     let mut pads = PADS.lock().unwrap();
     let Some(k) = connected(&pads, n) else { return Pad::default() };
-    let e = &mut pads[k];
-    let mut p = e.pad;
-    p.buttons |= std::mem::take(&mut e.pressed);
-    p
+    read_pad_state(&mut pads[k], capturing)
 }
 
 /// The scripted pad's controls (FCOP_INPUT `pad@A*500`, `pad@LX=-1*1000`): our buttons in
@@ -773,6 +952,12 @@ const RIGHT_KEYS: [(&str, u32); 4] = [
     ("RStick U", RIGHT_UP),
     ("RStick D", RIGHT_DOWN),
 ];
+const PAD_KEYS: [(&str, u32); 15] = [
+    ("Pad RT", 0), ("Pad LT", 1), ("Pad B", 2), ("Pad A", 3),
+    ("Pad X", 4), ("Pad Y", 5), ("Pad LB", 6), ("Pad RB", 7),
+    ("Pad Back", 8), ("Pad R3", 9), ("Pad L3", 10), ("Pad Up", 11),
+    ("Pad Down", 12), ("Pad Left", 13), ("Pad Right", 14),
+];
 const MOUSE_KEYS: [(&str, u32); 5] =
     [("Mouse L", 0x01), ("Mouse R", 0x02), ("Mouse M", 0x04), ("Mouse X1", 0x05), ("Mouse X2", 0x06)];
 const AXIS_DEAD_ZONE: f32 = 0.25;
@@ -795,18 +980,16 @@ fn mouse_key_from_text(text: &str) -> Option<u32> {
     named_key_from_text(text, "Keyboard", &MOUSE_KEYS)
 }
 
+/// Capturing a binding requires a deliberate deflection, not the smaller gameplay dead zone.
 fn right_stick_key(p: &Pad) -> Option<u32> {
+    const CAPTURE_THRESHOLD: f32 = 0.65;
     let [x, y] = [p.stick[2], p.stick[3]];
-    if x < -AXIS_DEAD_ZONE {
-        Some(RIGHT_LEFT)
-    } else if x > AXIS_DEAD_ZONE {
-        Some(RIGHT_RIGHT)
-    } else if y < -AXIS_DEAD_ZONE {
-        Some(RIGHT_UP)
-    } else if y > AXIS_DEAD_ZONE {
-        Some(RIGHT_DOWN)
-    } else {
+    if x.abs().max(y.abs()) < CAPTURE_THRESHOLD {
         None
+    } else if x.abs() > y.abs() {
+        Some(if x < 0.0 { RIGHT_LEFT } else { RIGHT_RIGHT })
+    } else {
+        Some(if y < 0.0 { RIGHT_UP } else { RIGHT_DOWN })
     }
 }
 
@@ -829,7 +1012,36 @@ pub fn current_pad(n: u32) -> Pad {
 /// Player p's own pad for the gamepad bindings (`gamepad.rs`): pad p only (with one pad,
 /// player 2 has none).
 pub fn player_pad(p: u32) -> Option<Pad> {
-    PADS.lock().unwrap().get(p as usize).map(|e| e.pad)
+    let pads = PADS.lock().unwrap();
+    assigned(&pads, p.min(1) as usize, *PLAYER_DEVICES.lock().unwrap(), false).map(|k| pads[k].pad)
+}
+
+/// Whether the currently assigned controller has a PlayStation-style name.
+pub fn player_is_sony(player: usize) -> bool {
+    if player >= 2 {
+        return false;
+    }
+    let pads = PADS.lock().unwrap();
+    assigned(&pads, player, *PLAYER_DEVICES.lock().unwrap(), false)
+        .is_some_and(|k| pads[k].sony || sony_name(&pads[k].name))
+}
+
+/// Physical device currently assigned to this player's own gamepad bindings.
+pub fn player_device(player: usize) -> Option<usize> {
+    if player >= 2 {
+        return None;
+    }
+    let pads = PADS.lock().unwrap();
+    assigned(&pads, player, *PLAYER_DEVICES.lock().unwrap(), false).and_then(|k| pads[k].id)
+}
+
+/// D-pad alternative for a left-stick direction binding.
+pub fn dpad_axis_down(p: &Pad, key: u32) -> bool {
+    let button = match key {
+        0x12 => 13, 0x13 => 14, 0x14 => 11, 0x15 => 12,
+        _ => return false,
+    };
+    p.buttons & (1 << button) != 0
 }
 
 /// Whether a joystick binding's key (`joy_key`'s numbers) is down on `p`: buttons 0...16, the
@@ -864,10 +1076,13 @@ const JOY_STATES: Us = Us(0x49fd98);
 pub fn joy_capture(c: &mut Cpu) {
     let m = mem();
     let (pad, binding) = (m.rd32(c.r[ESP] + 4), m.rd32(c.r[ESP] + 8));
+    let old = (m.rd32(binding), m.rd32(binding + 4));
     call_original(c, JOY_CAPTURE.at());
     // a pad choosing in the dialog does not bind (`dialog::pad_capture`); the pad's bindings
     // are made in its own dialog (`gamepad.rs`), the game's binds the keyboard
     if !super::dialog::pad_capture() || !super::gamepad::editing() {
+        m.wr32(binding, old.0);
+        m.wr32(binding + 4, old.1);
         c.r[EAX] &= !0xff;
         return;
     }
@@ -947,23 +1162,25 @@ pub fn xbox_profile() -> u32 {
     })
 }
 
+/// Our profile choice for the table pointer the game computed for this player (each player can
+/// choose another profile; [PROFILE_CHOICE] is only the last one shown).
+fn console_choice(player: u32, table: u32, profiles: [u32; 2]) -> Option<u32> {
+    let base = *profiles.get(player as usize)?;
+    [XBOX_CHOICE, PS1_CHOICE].into_iter().find(|&choice| table == base + choice * PROFILE_SIZE)
+}
+
 /// `PROFILE_APPLY` hook: choices 3 and 4 point past the game's tables; apply ours instead.
 pub fn profile_apply(c: &mut Cpu) {
     let m = mem();
     let (player, table) = (m.rd32(c.r[ESP] + 8), c.r[ESP] + 12);
-    let choice = m.rd32(PROFILE_CHOICE.at());
-    let ours = match choice {
-        XBOX_CHOICE => Some(xbox_profile()),
-        PS1_CHOICE => Some(ps1_profile()),
-        _ => None,
-    };
-    if let Some(ours) = ours
-        && player < 2
-        && m.rd32(table) == PROFILES[player as usize].at() + choice * PROFILE_SIZE
-    {
-        m.wr32(table, ours);
+    let choice = console_choice(player, m.rd32(table), PROFILES.map(|p| p.at()));
+    if let Some(choice) = choice {
+        m.wr32(table, if choice == PS1_CHOICE { ps1_profile() } else { xbox_profile() });
     }
     call_original(c, PROFILE_APPLY.at());
+    if let Some(choice) = choice.filter(|_| super::gamepad::editing()) {
+        super::gamepad::reset_secondary_profile(player, choice == XBOX_CHOICE);
+    }
 }
 
 /// controls.txt parsing and display. The game's fixed name tables do not contain mouse buttons
@@ -976,7 +1193,10 @@ pub fn binding_parse(c: &mut Cpu) {
     let m = mem();
     let (text, binding) = (m.rd32(c.r[ESP] + 4), m.rd32(c.r[ESP] + 8));
     let text = cstr(text);
-    let custom = mouse_key_from_text(&text).map(|key| (0, key)).or_else(|| right_key_from_text(&text).map(|key| (1, key)));
+    let custom = (super::gamepad::editing() && text.trim().eq_ignore_ascii_case("Unbound")).then_some((0, 0))
+        .or_else(|| mouse_key_from_text(&text).map(|key| (0, key)))
+        .or_else(|| right_key_from_text(&text).map(|key| (1, key)))
+        .or_else(|| named_key_from_text(&text, "Joystick", &PAD_KEYS).map(|key| (1, key)));
     if let Some((device, key)) = custom {
         m.wr32(binding, device);
         m.wr32(binding + 4, key);
@@ -999,9 +1219,15 @@ pub fn binding_name(c: &mut Cpu) {
     let binding = mem().rd32(c.r[ESP] + 4);
     let device = mem().rd32(binding);
     let key = mem().rd32(binding + 4);
+    if super::gamepad::editing() && device == 0 && key == 0 {
+        put_cstr(BINDING_NAME_BUF.at(), "Unbound", 64);
+        c.r[EAX] = BINDING_NAME_BUF.at();
+        c.r[ESP] += 4;
+        return;
+    }
     let custom = match device {
         0 => MOUSE_KEYS.iter().find(|e| e.1 == key).map(|e| ("Keyboard", e.0)),
-        1 => RIGHT_KEYS.iter().find(|e| e.1 == key).map(|e| ("Joystick", e.0)),
+        1 => RIGHT_KEYS.iter().chain(PAD_KEYS.iter()).find(|e| e.1 == key).map(|e| ("Joystick", e.0)),
         _ => None,
     };
     if let Some((device, name)) = custom {
@@ -1203,6 +1429,198 @@ mod analog_tests {
     }
 
     #[test]
+    fn gameplay_does_not_replay_released_buttons_but_capture_can() {
+        let mut entry = super::Entry {
+            pad: Pad::default(), pressed: 1 << 3, id: Some(1),
+            name: String::new(), sony: false,
+        };
+        assert_eq!(super::read_pad_state(&mut entry, false).buttons, 0);
+        assert_eq!(entry.pressed, 0);
+        entry.pad.buttons = 1 << 4;
+        entry.pressed = 1 << 3;
+        assert_eq!(super::read_pad_state(&mut entry, false).buttons, 1 << 4);
+        entry.pad.buttons = 0;
+        assert_eq!(super::read_pad_state(&mut entry, false).buttons, 0);
+        entry.pressed = 1 << 3;
+        assert_eq!(super::read_pad_state(&mut entry, true).buttons, 1 << 3);
+        assert_eq!(super::read_pad_state(&mut entry, true).buttons, 0);
+    }
+
+    #[test]
+    fn steam_compatibility_prefers_mapped_devices_only_when_enabled_and_available() {
+        let entry = |id, sony| super::Entry {
+            pad: Pad::default(), pressed: 0, id, name: String::new(), sony,
+        };
+        let mut mixed = vec![entry(Some(1), true), entry(Some(2), false), entry(None, false)];
+        super::filter_steam_duplicates(&mut mixed, false);
+        assert_eq!(mixed.len(), 3);
+        super::filter_steam_duplicates(&mut mixed, true);
+        assert_eq!(mixed.iter().map(|e| e.id).collect::<Vec<_>>(), vec![Some(2), None]);
+        let mut sony_only = vec![entry(Some(1), true)];
+        super::filter_steam_duplicates(&mut sony_only, true);
+        assert_eq!(sony_only.len(), 1);
+        assert!(super::sony_name("Wireless DualSense Controller"));
+        assert!(!super::sony_name("Xbox Controller"));
+    }
+
+    #[test]
+    fn menu_uses_one_controller_and_handoffs_after_release_or_disconnect() {
+        let entry = |id, buttons, x| super::Entry {
+            pad: Pad { buttons, stick: [x, 0.0, 0.0, 0.0], ..Pad::default() },
+            pressed: 0, id: Some(id), name: String::new(), sony: false,
+        };
+        let mut owner = None;
+        let mut pads = [entry(4, 1 << 3, 0.0), entry(7, 1 << 2, 0.9)];
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 1 << 3);
+        pads.swap(0, 1);
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 1 << 3);
+        pads[1].pad.buttons = 0;
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 0);
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 1 << 2);
+        assert_eq!(super::select_menu_pad(&pads[1..], &mut owner).buttons, 0);
+        assert_eq!(owner, None);
+    }
+
+    #[test]
+    fn extra_menu_buttons_can_claim_ownership_without_changing_classic_navigation() {
+        let pad = super::Entry {
+            pad: Pad { buttons: 1 << 7, ..Pad::default() },
+            pressed: 0, id: Some(1), name: String::new(), sony: false,
+        };
+        let mut owner = None;
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 0).buttons, 0);
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 1 << 7).buttons, 1 << 7);
+        assert_eq!(owner, Some(Some(1)));
+    }
+
+    #[test]
+    fn sony_fallback_can_own_menu_navigation() {
+        let pad = super::Entry {
+            pad: Pad { buttons: 1 << 11, ..Pad::default() },
+            pressed: 0, id: Some(0x4000_0001), name: "DualSense".into(), sony: true,
+        };
+        let mut owner = None;
+        assert_eq!(super::select_menu_pad_with(std::slice::from_ref(&pad), &mut owner, 0).buttons, 1 << 11);
+        assert_eq!(owner, Some(Some(0x4000_0001)));
+        let shoulder = super::Entry {
+            pad: Pad { buttons: 1 << 7, ..Pad::default() },
+            ..pad
+        };
+        owner = None;
+        assert_eq!(super::select_menu_pad_with(&[shoulder], &mut owner, 1 << 7).buttons, 1 << 7);
+    }
+
+    #[test]
+    fn menu_start_obeys_controller_ownership() {
+        let entry = |id, pad| super::Entry {
+            pad, pressed: 0, id: Some(id), name: String::new(), sony: false,
+        };
+        let mut owner = None;
+        let mut pads = [
+            entry(1, Pad { buttons: 1 << 3, ..Pad::default() }),
+            entry(2, Pad { start: true, ..Pad::default() }),
+        ];
+        let active = super::select_menu_pad(&pads, &mut owner);
+        assert_eq!(active.buttons, 1 << 3);
+        assert!(!active.start);
+        pads[0].pad.buttons = 0;
+        assert!(!super::select_menu_pad(&pads, &mut owner).start);
+        assert!(super::select_menu_pad(&pads, &mut owner).start);
+        assert_eq!(owner, Some(Some(2)));
+        pads[0].pad.buttons = 1 << 3;
+        let active = super::select_menu_pad(&pads, &mut owner);
+        assert!(active.start);
+        assert_eq!(active.buttons, 0);
+        assert!(!super::select_menu_pad(&pads[..1], &mut owner).start);
+    }
+
+    #[test]
+    fn menu_owner_keeps_stick_hysteresis_and_scripted_identity() {
+        let entry = |id, x, buttons| super::Entry {
+            pad: Pad { buttons, stick: [x, 0.0, 0.0, 0.0], ..Pad::default() },
+            pressed: 0, id, name: String::new(), sony: false,
+        };
+        let mut owner = None;
+        let mut pads = [entry(None, 0.49, 0), entry(Some(7), 0.0, 0)];
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).stick[0], 0.0);
+        pads[0].pad.stick[0] = 0.6;
+        pads[1].pad.buttons = 1 << 3;
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).stick[0], 0.6);
+        assert_eq!(owner, Some(None));
+        pads[0].pad.stick[0] = 0.4;
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).stick[0], 0.4);
+        pads[0].pad.stick[0] = 0.3;
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 0);
+        assert_eq!(super::select_menu_pad(&pads, &mut owner).buttons, 1 << 3);
+    }
+
+    #[test]
+    fn player_device_selection_handles_automatic_and_disconnects() {
+        let entry = |id| super::Entry {
+            pad: Pad::default(), pressed: 0, id: Some(id), name: String::new(), sony: false,
+        };
+        let pads = [entry(4), entry(7), entry(9)];
+        assert_eq!(super::assigned(&pads, 0, [None, None], false), Some(0));
+        assert_eq!(super::assigned(&pads, 1, [None, None], false), Some(1));
+        assert_eq!(super::assigned(&pads, 0, [Some(9), None], false), Some(2));
+        assert_eq!(super::assigned(&pads, 1, [Some(9), None], false), Some(0));
+        assert_eq!(super::assigned(&pads, 0, [Some(99), None], false), None);
+        assert_eq!(super::assigned(&pads, 1, [Some(99), None], false), Some(0));
+        assert_eq!(super::assigned(&pads[..1], 1, [None, None], true), Some(0));
+        assert_eq!(super::assigned(&pads[..1], 1, [None, None], false), None);
+        assert_eq!(super::assigned(&pads, 0, [Some(super::DISABLED_DEVICE), None], false), None);
+        assert_eq!(super::assigned(&pads, 1, [Some(super::DISABLED_DEVICE), None], false), Some(0));
+        assert_eq!(super::assigned(&pads[..1], 1, [Some(super::DISABLED_DEVICE), None], false), Some(0));
+        assert_eq!(super::assigned(&pads, 0, [None, Some(super::DISABLED_DEVICE)], false), Some(0));
+    }
+
+    #[test]
+    fn controller_swap_handles_zero_one_and_multiple_pads() {
+        let mut empty: [u8; 0] = [];
+        super::swap_controllers(&mut empty, true);
+        let mut one = [1];
+        super::swap_controllers(&mut one, true);
+        assert_eq!(one, [1]);
+        let mut two = [1, 2, 3];
+        super::swap_controllers(&mut two, true);
+        assert_eq!(two, [2, 1, 3]);
+        super::swap_controllers(&mut two, true);
+        assert_eq!(two, [1, 2, 3]);
+        super::swap_controllers(&mut two, false);
+        assert_eq!(two, [1, 2, 3]);
+    }
+
+    #[test]
+    fn xbox_button_names_round_trip_within_dialog_limit() {
+        for (name, key) in super::PAD_KEYS {
+            let text = format!("Joystick: {name}");
+            assert!(text.len() < 20, "{text}");
+            assert_eq!(super::named_key_from_text(&text, "Joystick", &super::PAD_KEYS), Some(key));
+        }
+    }
+
+    #[test]
+    fn dpad_moves_as_left_stick() {
+        let pad = Pad { buttons: 1 << 11 | 1 << 14, ..Pad::default() };
+        assert!(super::dpad_axis_down(&pad, 0x14));
+        assert!(super::dpad_axis_down(&pad, 0x13));
+        assert!(!super::dpad_axis_down(&pad, 0x12));
+    }
+
+    #[test]
+    fn console_profiles_are_identified_per_player() {
+        let profiles = [0x1000, 0x2000];
+        for player in 0..2 {
+            for choice in [super::XBOX_CHOICE, super::PS1_CHOICE] {
+                let table = profiles[player as usize] + choice * super::PROFILE_SIZE;
+                assert_eq!(super::console_choice(player, table, profiles), Some(choice));
+            }
+        }
+        assert_eq!(super::console_choice(0, profiles[0], profiles), None);
+        assert_eq!(super::console_choice(2, 0, profiles), None);
+    }
+
+    #[test]
     fn gamepad_binding_keys() {
         let pad = Pad { stick: [-0.8, 0.1, 0.0, 0.9], buttons: 1 << 3 | 1 << 14, start: false };
         assert!(key_down(&pad, 3) && key_down(&pad, 14) && !key_down(&pad, 0));
@@ -1273,6 +1691,8 @@ mod analog_tests {
         assert_eq!(right_stick_key(&pad(0.0, -1.0)), Some(RIGHT_UP));
         assert_eq!(right_stick_key(&pad(0.0, 1.0)), Some(RIGHT_DOWN));
         assert_eq!(right_stick_key(&pad(0.2, -0.2)), None);
+        assert_eq!(right_stick_key(&pad(-0.5, 0.0)), None);
+        assert_eq!(right_stick_key(&pad(-0.7, 0.9)), Some(RIGHT_DOWN));
         let diagonal = pad(0.8, -0.8);
         assert!(right_stick_down(&diagonal, RIGHT_RIGHT));
         assert!(right_stick_down(&diagonal, RIGHT_UP));

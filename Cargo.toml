@@ -27,6 +27,10 @@ gilrs = "0.11.2"
 sha2 = "0.11.1"
 png = "0.18"
 
+# Preserve controller event ordering on Windows during rapid WGI hotplug.
+[patch.crates-io]
+gilrs-core = { path = "vendor/gilrs-core" }
+
 [features]
 difftest = ["dep:unicorn-engine"]
 # test-only cheats (`cheats.rs`), never in a release build: `cargo build --release --features cheats`
@@ -38,7 +42,7 @@ required-features = ["difftest"]
 
 [target.'cfg(windows)'.dependencies]
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
