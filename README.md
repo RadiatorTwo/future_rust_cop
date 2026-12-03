@@ -33,6 +33,7 @@ using [iced-x86] and [Cranelift]. Everything the game expects from Windows and D
 - [Network play](#network-play)
 - [Replacement textures](#replacement-textures)
 - [Sounds export](#sounds-export)
+- [Windows launcher](#windows-launcher)
 - [Building](#building)
 
 ## How to play
@@ -60,7 +61,8 @@ using [iced-x86] and [Cranelift]. Everything the game expects from Windows and D
    | B | the CD itself | copy everything on it into `game_files` |
    | C | the game installed on your PC | copy the game's folder into `game_files` |
 
-3. **Start** `fcop.exe` (Linux: run `./fcop` in its folder).
+3. **Start** `fcop.exe` (Linux: run `./fcop` in its folder). On Windows you can also use
+   the [launcher](#windows-launcher) `fcop-launcher.exe`.
 
 On the first start fcop finds the game, checks it and sorts out what it needs:
 
@@ -97,14 +99,17 @@ The app keeps its files in `~/Library/Application Support/fcop`: the game and yo
 | Settings | `game_files/FCopLAPD/registry.txt` |
 | Key bindings | `game_files/FCopLAPD/controls.txt` |
 | Gamepad bindings | `game_files/FCopLAPD/gamepad.txt` |
+| Secondary gamepad bindings | `game_files/FCopLAPD/gamepad-secondary.txt` |
 | Saved games | `game_files/FCopLAPD/save.cfg` |
 | Log (if something goes wrong) | `fcop.log` next to `fcop.exe` on Windows, the terminal on Linux and macOS |
 
 ## Menu music
 
-The PC version has no music in the menus. You can add the music from the PlayStation version.
+The menus play a random selection of the PC mission music. All tracks are enabled by default
+except the joke music. In **Preferences → Audio**, select the tracks to include, or clear them
+all to turn menu music off. The Music Volume slider controls its volume. No sound export is needed.
 
-Choose **one** of these ways:
+You can also add the PlayStation menu track. Choose **one** of these ways:
 
 | Option | What you have | What to do |
 | --- | --- | --- |
@@ -112,7 +117,8 @@ Choose **one** of these ways:
 | B | an image of the PlayStation CD (`.bin` with `.cue`, or `.iso`) | put the image into `game_files` |
 | C | the PlayStation CD itself | copy `CW/FE.MIS` from the CD into `game_files/PS1` |
 
-The music plays at the game's Music Volume.
+If using the launcher, enable **Use PlayStation menu music** to include this optional track.
+It can also be selected or deselected in Audio preferences.
 
 ## What is new
 
@@ -140,6 +146,9 @@ opens them too, and changes show right away.
 - [Modern graphics effects](#modern-graphics-effects): shadows, lighting and more
 - [Network play](#network-play) over the local network or the internet
 - [Sounds export](#sounds-export): all sounds and music as WAV files
+- Autosave: your menu progress is saved after each mission and when you confirm exit, to `game_files/FCopLAPD/autosave.cfg`, separate from the manual saves in `save.cfg`. It is loaded when the game starts; loading a manual save overrides it.
+- **Skip Intro Videos** in Preferences (off by default) skips the logo and intro videos at startup.
+- **Help** in the menu offers the help video, the credits video or the PlayStation manual (opens in your browser). The credits no longer play when you quit.
 
 ## Modern graphics effects
 
@@ -194,6 +203,19 @@ The default layout (Xbox controller):
 | D-pad | free to use |
 
 The sticks are analog: push them a little and the robot moves slowly. (Not in network games.)
+"Choose Controller Profile" in the Gamepad dialog also offers "DualSense (PS1)", the
+PlayStation version's layout.
+
+Choosing a profile and saving the dialog also replaces that player's secondary bindings with
+the profile's defaults. Open **Gamepad** and choose **Secondary bindings...**
+to edit alternate bindings. Save changes with OK before switching binding pages.
+Both bindings work alongside the keyboard. The dropdown under each player in the
+**Gamepad** dialog selects a connected controller without changing
+that player's bindings. **Automatic** uses the connection order, and **Disabled** turns off
+controller input for that player. Selections last for the current session; select them
+again after restarting. The glyph style selector in the Gamepad dialog offers **Auto**,
+**Xbox**, and **PlayStation**; Auto uses PlayStation glyphs for recognized Sony controllers
+and Xbox glyphs for other controllers.
 
 The pads vibrate as on the PlayStation: lightly while the robot transforms, and strongly when
 it is hit, fading out again. Each player can switch it off with the "Vibration" box in the
@@ -205,6 +227,19 @@ buildings and towers that blow up rumble too, bigger ones harder. Fast guns
 buzz lightly, slow launchers give a heavy thump.
 
 In menus and dialogs, the D-pad or left stick moves, A selects and B goes back.
+Holding a direction repeats; stick hysteresis helps prevent accidental changes near diagonals.
+Only one controller navigates at a time: another can take over when the current controller
+releases its menu controls or disconnects. Gameplay assignments are unchanged.
+
+If Steam Input exposes both an emulated controller and the physical Sony controller, try
+**Steam Input: prefer non-Sony controllers** in the Windows launcher's **Gamepad** tab.
+Close the game, enable the option, press **Save**, and launch again. It is off by default.
+When enabled, it hides recognized Sony devices whenever any non-Sony gamepad is detected;
+this is a workaround, not automatic device pairing, and can hide a genuine second Sony
+controller. Turn it off for mixed direct-controller setups. A Sony controller remains
+available when no non-Sony gamepad is detected. `FCOP_STEAM_INPUT=1` enables the same
+filter for direct launches (`0` disables it). Steam layouts that also send keyboard or mouse
+input may still need adjustment in Steam.
 
 ## Network play
 
@@ -305,6 +340,45 @@ Run `fcop export-sounds` in a terminal in fcop's folder. It saves all sound effe
 and music of the game to `game_files/Sounds` as WAV files. `sounds.txt` lists which missions
 use each sound.
 
+## Windows launcher
+
+The launcher, autosave, the menu music from the PC missions and the
+gamepad device choice and secondary bindings come from [FlukieL's fork](https://github.com/FlukieL/future_rust_cop).
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/launcher1.png" alt="Windows launcher screenshot"></td>
+    <td><img src="docs/screenshots/launcher2.png" alt="Windows launcher settings screenshot"></td>
+  </tr>
+</table>
+
+`fcop-launcher.exe` (beside `fcop.exe`) installs the game from a PC disc image (images
+beside it are found by themselves; the image is never moved or changed), sets the game's
+options and starts it. Using it is optional: `fcop.exe` alone works as before.
+
+| Tab | What it does |
+| --- | --- |
+| General | the PC disc image, skip the intro videos, modern dialogs (preview) |
+| Video | resolution, frame rate limit, fullscreen, V-Sync, frame rate display, anti-aliasing, texture filtering |
+| Audio | volumes, the menu music tracks, the PlayStation menu track (a PS1 disc image or `FE.MIS`) |
+| Gamepad | Vibration and Advanced Rumble per player, the Steam Input filter, diagnostics, reset bindings |
+| Saves | back up and restore saves, settings and bindings (`fcop-backups` beside the launcher), the game folder |
+| Tools | export and import textures, export sounds |
+
+**Save** writes the settings (the game's to `game_files/FCopLAPD/registry.txt`, the
+launcher's to `fcop-launcher.cfg`); close the game first. **Reload** reads them again.
+**Play** saves, installs the game if needed, compiles it once and starts it.
+
+Building it: `cargo build --release --manifest-path launcher/Cargo.toml` (its own crate, with
+[egui](https://github.com/emilk/egui); the title font is Orbitron, SIL Open Font License,
+`launcher/assets/OFL.txt`).
+
+An experimental alternative menu shell with mission statistics is hidden for now;
+`FCOP_ALT_MENU=1` turns it on for testing (`src/platform/alternative_menu.rs`,
+proposed achievements in [`docs/achievements.md`](docs/achievements.md)).
+
+A complete modern game interface and a fully compilation-free game executable are not yet available.
+
 ## Building
 
 ```
@@ -314,6 +388,13 @@ cargo run --release -- path/to/FCopLAPD.exe
 
 Without a path, fcop uses the `game_files` folder as described above. The tests
 (`cargo test --release`) need no game files.
+
+For development, `fcop --cache-only path/to/FCopLAPD.exe` requires a compatible
+`compiled.bin` generated by the same fcop executable. It refuses to recompile guest
+functions if the cache is missing or incompatible. `--prepare path/to/FCopLAPD.exe`
+creates the cache, and `--validate-cache path/to/FCopLAPD.exe` checks it without starting
+the game. Runtime hook stubs and trampolines are still compiled, so this is not a fully
+compilation-free executable.
 
 ### macOS app
 

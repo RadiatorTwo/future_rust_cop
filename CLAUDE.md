@@ -782,6 +782,30 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
 - Odd instructions: MMX is only movq/movd copies (`Cpu::mm`); `in` reads 0xff (gameport,
   nothing connected), `out` does nothing; `push/pop es` only occur in data decoded as code.
 
+- From FlukieL's fork (github.com/FlukieL/future_rust_cop, merged 2026-12-03; their rumble,
+  their winmm DualSense fallback and their "Console modern/classic" default layout were left
+  out: ours are `rumble.rs`, `dualsense.rs` and the Xbox / DualSense (PS1) profiles):
+  `vendor/gilrs-core` (gilrs-core 0.6.8 through `[patch.crates-io]`, only its WGI backend
+  changed: hotplug order, release on disconnect, Steam Input's stuck buttons and vibration;
+  `PATCH-NOTES.md`). `dinput`: one pad owns menu navigation until it lets go (`menu_state`),
+  per player a chosen pad (`PLAYER_DEVICES`: Automatic, Disabled, a device; this session only),
+  `SwapControllers`, `SteamInputCompatibility` (hides Sony pads when another is there), joystick
+  buttons named "Pad A"... in gamepad.txt. `gamepad.rs`: second bindings
+  (`gamepad-secondary.txt`, "Secondary bindings..." in the Gamepad dialog; the Xbox profile
+  resets them to D-pad turning / left-stick jinking, the PS1 one clears them). The Gamepad
+  dialog has 43 units of rows on top (pad per player, button pictures `controller_glyphs.rs`
+  from `data/controller_glyphs/`). `menumusic.rs`: a random playlist of the PC missions' music
+  (`MSIC`) plus the PS1 track, chosen in the Audio dialog. `autosave.rs`: menu progress after
+  each mission and at exit in `autosave.cfg`, loaded at start. `dshow.rs`: REG_DWORD
+  `SkipIntro` (Preferences), the credits no longer at quit (Help in the menu offers them).
+  `alternative_menu.rs` (`FCOP_ALT_MENU=1`) and `progress_stats.rs` (`progress_stats.json`):
+  an experimental shell around the main menu, hidden (not in the launcher, off at start). `fcop-launcher` (`launcher/`, its own crate
+  and workspace with egui 0.38, using `fcop::launcher` / `setup`; `theme.rs` the menu's look:
+  navy, pill buttons with a glow, Orbitron (OFL) for titles; `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; Windows only): it
+  installs from an image, edits registry.txt (Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`; its version in `launcher/Cargo.toml` too. `fcop --cache-only` /
+  `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
+  up and compiles as before (the fork made Windows need the launcher; the user kept ours).
+
 ## Releases
 
 `.github/workflows/build.yml`: on windows-latest, ubuntu-22.04 (older glibc, runs on newer

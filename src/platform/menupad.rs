@@ -43,10 +43,11 @@ const LEFT: u32 = 1 << 13;
 const RIGHT: u32 = 1 << 14;
 
 /// A held direction moves again after this, then every `REPEAT`.
-const FIRST_REPEAT: Duration = Duration::from_millis(400);
-const REPEAT: Duration = Duration::from_millis(160);
-/// how far the stick must go for a direction
+const FIRST_REPEAT: Duration = Duration::from_millis(300);
+const REPEAT: Duration = Duration::from_millis(120);
+/// Separate engage and release thresholds prevent jitter around the stick threshold.
 const STICK: f32 = 0.5;
+const STICK_RELEASE: f32 = 0.35;
 
 fn trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -194,7 +195,7 @@ pub fn nearest(rects: &[Rect], cur: Option<usize>, came: Came, from: (i32, i32),
         .map(|e| e.1)
 }
 
-fn direction(buttons: u32, stick: [f32; 2]) -> Option<(i32, i32)> {
+fn direction(buttons: u32, stick: [f32; 2], previous: Option<(i32, i32)>) -> Option<(i32, i32)> {
     let d = if buttons & UP != 0 {
         (0, -1)
     } else if buttons & DOWN != 0 {
@@ -203,6 +204,12 @@ fn direction(buttons: u32, stick: [f32; 2]) -> Option<(i32, i32)> {
         (-1, 0)
     } else if buttons & RIGHT != 0 {
         (1, 0)
+    } else if let Some((x, y)) = previous.filter(|&(x, y)| {
+        let along = stick[0] * x as f32 + stick[1] * y as f32;
+        let across = (stick[0] * y as f32 - stick[1] * x as f32).abs();
+        along >= STICK_RELEASE && across < along + 0.15
+    }) {
+        (x, y)
     } else if stick[0].abs().max(stick[1].abs()) < STICK {
         return None;
     } else if stick[0].abs() > stick[1].abs() {
@@ -219,6 +226,7 @@ pub fn mouse_moved() {
     s.focus = None;
     s.came = None;
     s.pad_last = false;
+    super::alternative_menu::set_hint(None);
 }
 
 /// Whether the pad was used after the mouse (a dialog opened then starts with the pad's frame).
@@ -228,6 +236,10 @@ pub fn pad_last() -> bool {
 
 /// What the window shows after a `step`.
 pub struct Step {
+    /// Start state from the same controller used for menu navigation.
+    pub start: bool,
+    /// Whether the main menu owns controller input, rather than gameplay.
+    pub main_menu: bool,
     /// the focus frame is shown (the window system's cursor is hidden then: it would stay
     /// elsewhere)
     pub focus: bool,
@@ -238,13 +250,20 @@ pub struct Step {
 /// After the pads were read (main thread, every pump): the menu's input from them, and the
 /// focus frame drawn around the item chosen.
 pub fn step(input: &mut VecDeque<Input>) -> Step {
-    let (buttons, stick) = super::dinput::menu_state();
+    let main_menu = mem().rd8(MENU_UP.at()) != 0 && mem().rd32(Us(0x511fb8).at()) == 0;
+    let sectioned = main_menu && !video_playing() && !dialog::any_open() && super::alternative_menu::enabled();
+    let (pad, sony) = super::dinput::menu_state(if sectioned { 0x7fff } else { 0 });
+    let (buttons, stick) = (pad.buttons, [pad.stick[0], pad.stick[1]]);
     let mut s = STATE.lock().unwrap();
     let pressed = buttons & !s.buttons;
     let released = s.buttons & !buttons;
     s.buttons = buttons;
-    if pressed != 0 || direction(buttons, stick).is_some() {
+    let d = direction(buttons, stick, s.dir.map(|(d, _)| d));
+    if pressed != 0 || d.is_some() && d != s.dir.map(|(d, _)| d) {
         s.pad_last = true;
+    }
+    if sectioned && (pressed != 0 || d.is_some() || pad.start || pad.stick[2].abs().max(pad.stick[3].abs()) >= STICK) {
+        super::alternative_menu::set_hint(sony);
     }
     // a release ends what its press began, wherever the game is now
     if released & A != 0 {
@@ -268,7 +287,7 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
         s.drawn = None;
         s.focus = None;
         let mut ev = DIALOG.lock().unwrap();
-        if let Some(d) = repeat(&mut s, direction(buttons, stick), now) {
+        if let Some(d) = repeat(&mut s, d, now) {
             ev.push_back(PadEvent::Dir(d));
         }
         if pressed & A != 0 {
@@ -281,21 +300,44 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             ev.push_back(PadEvent::B);
         }
         return Step {
+            start: pad.start,
+            main_menu,
             focus: dialog::pad_shown(),
             overlay: None,
         };
     }
-    let items = if video || m.rd8(MENU_UP.at()) == 0 {
+    if sectioned && !s.clicked {
+        if pressed & (1 << 6) != 0 {
+            super::alternative_menu::cycle(false);
+        } else if pressed & (1 << 7) != 0 {
+            super::alternative_menu::cycle(true);
+        }
+    }
+    if sectioned && super::alternative_menu::section() == super::alternative_menu::Section::Stats && !s.clicked {
+        match d {
+            Some((-1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::CrimeWar),
+            Some((1, 0)) => super::alternative_menu::select_stats_page(super::alternative_menu::StatsPage::PrecinctAssault),
+            _ => {}
+        }
+    }
+    let mut items = if video || m.rd8(MENU_UP.at()) == 0 {
         Vec::new()
     } else {
         items()
     };
+    if sectioned {
+        let section = super::alternative_menu::section();
+        let progress = super::alternative_menu::progress();
+        let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
+        let single_player = progress.as_ref().is_some_and(|p| p.single_player);
+        items.retain(|&r| super::alternative_menu::display_rect(section, sky_captain, single_player, r).is_some());
+    }
     // the menu changed under the frame: no focus
     if s.focus.is_some_and(|f| !items.contains(&f)) {
         s.focus = None;
     }
     if !items.is_empty() {
-        if let Some(d) = repeat(&mut s, direction(buttons, stick), now) {
+        if let Some(d) = repeat(&mut s, d, now) {
             let from = s.focus.map_or((m.rd32(MOUSE.at()) as i32, m.rd32(MOUSE.at() + 4) as i32), |f| centre(&f));
             let cur = s.focus.and_then(|f| items.iter().position(|&r| r == f));
             let came = s.came.and_then(|(r, way)| Some((items.iter().position(|&q| q == r)?, way)));
@@ -310,13 +352,37 @@ pub fn step(input: &mut VecDeque<Input>) -> Step {
             }
         }
         if pressed & A != 0 && !s.clicked {
+            if s.focus.is_none() {
+                let from = (m.rd32(MOUSE.at()) as i32, m.rd32(MOUSE.at() + 4) as i32);
+                let r = items.iter().copied().find(|r| {
+                    from.0 >= r.0 && from.0 < r.0 + r.2 && from.1 >= r.1 && from.1 < r.1 + r.3
+                }).or_else(|| nearest(&items, None, None, from, (0, 1)).map(|k| items[k]));
+                if let Some(r) = r {
+                    let (x, y) = centre(&r);
+                    input.push_back(Input::Move(x, y));
+                    s.focus = Some(r);
+                }
+            }
             s.clicked = true;
             input.push_back(Input::Button(0, true));
         }
+    } else {
+        s.dir = None;
+        s.came = None;
     }
-    let overlay = (s.drawn != s.focus).then(|| s.focus.map(frame_around));
-    s.drawn = s.focus;
+    let drawn = if sectioned {
+        let progress = super::alternative_menu::progress();
+        let sky_captain = progress.as_ref().is_some_and(|p| p.sky_captain);
+        let single_player = progress.as_ref().is_some_and(|p| p.single_player);
+        s.focus.and_then(|r| super::alternative_menu::display_rect(super::alternative_menu::section(), sky_captain, single_player, r))
+    } else {
+        s.focus
+    };
+    let overlay = (s.drawn != drawn).then(|| drawn.map(frame_around));
+    s.drawn = drawn;
     Step {
+        start: pad.start,
+        main_menu,
         focus: s.focus.is_some(),
         overlay,
     }
@@ -387,5 +453,42 @@ fn space(down: bool) -> Input {
         scan: 0x39,
         down,
         repeat: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State {
+            buttons: 0, dir: None, clicked: false, space: false,
+            focus: None, drawn: None, pad_last: false, came: None,
+        }
+    }
+
+    #[test]
+    fn stick_hysteresis_and_direction_changes() {
+        let right = Some((1, 0));
+        assert_eq!(direction(0, [0.49, 0.0], None), None);
+        assert_eq!(direction(0, [0.6, 0.0], None), right);
+        assert_eq!(direction(0, [0.4, 0.0], right), right);
+        assert_eq!(direction(0, [0.3, 0.0], right), None);
+        assert_eq!(direction(0, [0.5, 0.54], right), right);
+        assert_eq!(direction(0, [0.2, 0.8], right), Some((0, 1)));
+        assert_eq!(direction(LEFT, [0.8, 0.0], right), Some((-1, 0)));
+    }
+
+    #[test]
+    fn repeat_is_immediate_then_delayed_and_resets() {
+        let mut s = state();
+        let now = Instant::now();
+        let right = Some((1, 0));
+        assert_eq!(repeat(&mut s, right, now), right);
+        assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT - Duration::from_millis(1)), None);
+        assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT), right);
+        assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT + REPEAT), right);
+        assert_eq!(repeat(&mut s, None, now + FIRST_REPEAT + REPEAT), None);
+        assert_eq!(repeat(&mut s, right, now + FIRST_REPEAT + REPEAT), right);
     }
 }

@@ -8,6 +8,7 @@
 
 pub mod advapi32;
 pub mod ao;
+pub mod autosave;
 pub mod camera;
 pub mod bloom;
 pub mod cheats;
@@ -34,7 +35,9 @@ pub mod light;
 pub mod lights;
 pub mod menumusic;
 pub mod menupad;
+pub mod alternative_menu;
 pub mod misc;
+pub mod progress_stats;
 pub mod record;
 pub mod rumble;
 pub mod sample;
@@ -772,6 +775,7 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (fps::UNPAUSED, fps::unpaused),
     (cheats::FRAME_WAIT, cheats::frame_wait),
     (savestate::MISSION_LOOP, savestate::mission_loop),
+    (progress_stats::SCORE_SCREEN, progress_stats::score_screen),
     (effects::GLOW_DRAW, effects::glow_draw),
     (shadows::NCLIP, shadows::nclip),
     (shadows::ACTORS_DRAW, shadows::actors_draw),
@@ -792,6 +796,12 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (dinput::PROFILE_APPLY, dinput::profile_apply),
     (gamepad::BINDING_DOWN, gamepad::binding_down),
     (gamepad::SAVE_CONTROLS, gamepad::save_controls),
+    (autosave::RESET_PROGRESS, autosave::reset_progress),
+    (autosave::MISSION_PROGRESS, autosave::mission_progress),
+    (autosave::LOAD_PROGRESS, autosave::load_progress),
+    (autosave::QUIT_MENU, autosave::quit_menu),
+    (dshow::VIDEO_PLAY, dshow::video_play),
+    (dialog::HELP, dialog::help),
     (dsound::SET_VOLUME, dsound::set_volume),
     (user32::PUMP_MESSAGES, user32::pump_messages),
 ];
