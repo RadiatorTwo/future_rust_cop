@@ -43,7 +43,7 @@ const AUDIO: u32 = 152;
 const AUDIO_OK: u32 = 1104;
 const AUDIO_CANCEL: u32 = 1105;
 /// Track checkbox IDs fit within the dialog's reserved range for our controls.
-const MENU_MUSIC_FIRST: u32 = FIRST_OURS + 45;
+const MENU_MUSIC_FIRST: u32 = FIRST_OURS + 46;
 const MENU_MUSIC_LIMIT: usize = (FIRST_OURS + 0x100 - MENU_MUSIC_FIRST) as usize;
 /// Its gamma slider (shown with Glide); the game reads it only when Glide starts.
 const GAMMA: u32 = 1118;
@@ -139,6 +139,8 @@ const VSYNC: u32 = FIRST_OURS + 32;
 const SHOW_FPS: u32 = FIRST_OURS + 33;
 /// Advanced Graphics: the 3D picture's depth test (`zbuffer.rs`).
 const DEPTH_BUFFER: u32 = FIRST_OURS + 34;
+/// Advanced Graphics: models' animations blended between their frames (`anim.rs`).
+const SMOOTH_ANIMATIONS: u32 = FIRST_OURS + 45;
 /// The Gamepad dialog: each player's vibration (`rumble.rs`), below that player's column.
 const VIBRATION: [u32; 2] = [FIRST_OURS + 36, FIRST_OURS + 37];
 /// Below them: Advanced Rumble (ours: explosions, firing).
@@ -213,24 +215,25 @@ pub fn template(id: u32) -> Template {
     add(Class::Button, BLOOM, "Bloom", TABSTOP | 3, [7, 58, w - 14, 9]);
     add(Class::Button, PERSPECTIVE, "Perspective-Correct Textures", TABSTOP | 3, [7, 70, w - 14, 9]);
     add(Class::Button, DEPTH_BUFFER, "Depth Buffer", TABSTOP | 3, [7, 82, w - 14, 9]);
+    add(Class::Button, SMOOTH_ANIMATIONS, "Smooth Animations", TABSTOP | 3, [7, 94, w - 14, 9]);
     // the shadows (`shadows`) and the tone mapping curve (`tonemap`; a list's height is part
     // of its combo's)
-    add(Class::Static, SHADOWS_LABEL, "Shadows", 0, [7, 100, 66, 8]);
-    add(Class::ComboBox, SHADOWS, "", TABSTOP | 3, [76, 98, w - 83, 60]);
+    add(Class::Static, SHADOWS_LABEL, "Shadows", 0, [7, 112, 66, 8]);
+    add(Class::ComboBox, SHADOWS, "", TABSTOP | 3, [76, 110, w - 83, 60]);
     // the map's quality only while the map is offered; the rows below move up without it
     let up = if crate::platform::shadows::MAP_OFFERED {
-        add(Class::Static, SHADOW_QUALITY_LABEL, "Shadow Quality", 0, [7, 114, 66, 8]);
-        add(Class::ComboBox, SHADOW_QUALITY, "", TABSTOP | 3, [76, 112, w - 83, 70]);
+        add(Class::Static, SHADOW_QUALITY_LABEL, "Shadow Quality", 0, [7, 126, 66, 8]);
+        add(Class::ComboBox, SHADOW_QUALITY, "", TABSTOP | 3, [76, 124, w - 83, 70]);
         0
     } else {
         14
     };
-    add(Class::Static, TONEMAP_LABEL, "Tonemapping", 0, [7, 128 - up, 66, 8]);
-    add(Class::ComboBox, TONEMAP, "", TABSTOP | 3, [76, 126 - up, w - 83, 70]);
+    add(Class::Static, TONEMAP_LABEL, "Tonemapping", 0, [7, 140 - up, 66, 8]);
+    add(Class::ComboBox, TONEMAP, "", TABSTOP | 3, [76, 138 - up, w - 83, 70]);
     // OK (1, the default) and Cancel (2), bottom right
-    add(Class::Button, 1, "OK", TABSTOP | 1, [w - 116, 146 - up, 50, 14]);
-    add(Class::Button, 2, "Cancel", TABSTOP, [w - 57, 146 - up, 50, 14]);
-    Template { style: 0x00c0_0000, title: "Advanced Graphics".into(), rect: [0, 0, w, 166 - up], font: None, items }
+    add(Class::Button, 1, "OK", TABSTOP | 1, [w - 116, 158 - up, 50, 14]);
+    add(Class::Button, 2, "Cancel", TABSTOP, [w - 57, 158 - up, 50, 14]);
+    Template { style: 0x00c0_0000, title: "Advanced Graphics".into(), rect: [0, 0, w, 178 - up], font: None, items }
 }
 
 fn renderer() -> String {
@@ -550,6 +553,9 @@ pub fn init(d: &mut Dialog) {
         }
         if let Some(c) = d.control(DEPTH_BUFFER) {
             c.check = crate::platform::zbuffer::enabled() as u32;
+        }
+        if let Some(c) = d.control(SMOOTH_ANIMATIONS) {
+            c.check = crate::platform::anim::enabled() as u32;
         }
         if let Some(c) = d.control(PERSPECTIVE) {
             c.check = crate::platform::glide::perspective() as u32;
@@ -885,6 +891,9 @@ pub fn ok(d: &mut Dialog) {
         }
         if let Some(on) = d.control(DEPTH_BUFFER).map(|c| c.check != 0) {
             crate::platform::zbuffer::set_enabled(on);
+        }
+        if let Some(on) = d.control(SMOOTH_ANIMATIONS).map(|c| c.check != 0) {
+            crate::platform::anim::set_enabled(on);
         }
         if let Some(on) = d.control(PERSPECTIVE).map(|c| c.check != 0) {
             crate::platform::glide::set_perspective(on);

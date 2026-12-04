@@ -123,6 +123,10 @@ Next:
       the per-system fixes (weapon, robot physics, hover, camera turn, effects) and the
       frame limit fields are gone. Measured 144 fps, same kills as the original, camera
       moves evenly. Not yet: software renderer
+- [x] Smooth model animations (issue #65, 2026-12-05, `anim.rs`): poses blended between a
+      record's last two animation frames in pictures in between (parts' channels, vertex
+      lists). Open: a look by eye at soldiers and other missions' vertex-animated models;
+      models drawn outside model_draw (0x429830's glow points) are not blended
 - [x] Frame rate in split screen (2-player co-op on one computer, 2026-10-28): pictures draw
       both views of 0x4076d0, both cameras interpolated. Measured at 144: ~141 fps (one view
       151), both cameras move evenly (128 units a tick in frames and pictures alike).
