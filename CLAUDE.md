@@ -522,6 +522,23 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   mode. Players switch it in Preferences ("Widescreen" in 3DFX Options, REG_DWORD
   `Widescreen` in the game's key, default on). `FCOP_WIDE=0` off, `FCOP_WIDE=<aspect>` forces one. Dialog overlays stay 4:3 in the
   middle of a wide frame (`window::overlay_span`). Alt+Enter toggles borderless fullscreen (and saves it).
+- `anim.rs`: smooth model animations (issue #65; REG_DWORD `AnimationInterpolation`, default on,
+  `FCOP_ANIM=0/1`, "Smooth Animations" in Advanced Graphics; only with pictures in between,
+  `fps::shown_time`). A draw record's animation frame is +0x48 (i16); the logic changes it every
+  8...32 ticks (mostly 16-24, `FCOP_ANIM_LOG=1`). The hook of model_draw 0x4280a0 notes each
+  record's frame changes in the game's own frame (by game time) and draws pictures between the
+  last two frames: a change at t moves from a frame before t over the time since the change
+  before (at most 32 ticks; after a pause the last move's), cut short by a known next change.
+  Models in parts (flag 0x2000000, the robot (legs record [actor +0xb4] + 0x28, upper body
+  actor + 0x28, one model) and soldiers): the hook of 0x428380(part, info, table, frame) runs it
+  for both frames (arguments and registers put back between) and blends the part's matrices at
+  0x4a05c0 + 0x30 * part (3x3 16.16, place at +0x24) as quaternions, places straight. Blending
+  the channels (Euler angles, many near 2048 = half a turn; table[u16 index + frame]) one by
+  one made the legs flail: two forms of nearly the same pose turned wildly in between.
+  Others: vertex and normal lists per frame ([[model +0x1c / +0x20] + 4 + 4 * frame], count
+  then x y z pad i16) blended into our guest memory at 0x7e000000
+  (`anim::SCRATCH`), the frame's table entries pointed there while drawn. M2C has only parts.
+  Another model in the record or a record not drawn in the last frames: no blend.
 - `fps.rs`: the mission frame rate. The game's logic stays at its 8 ticks a frame (clock:
   1/300 s ticks from QPC, 0x4130c0; mission loop 0x406820, frame 0x407360): it computes
   (rate * ticks) >> 8 in many places, and shorter frames broke hits, effects, hovering...

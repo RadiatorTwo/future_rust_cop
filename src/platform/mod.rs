@@ -29,6 +29,7 @@ pub mod gdi32;
 pub mod gl;
 pub mod glide;
 pub mod hd;
+pub mod anim;
 pub mod heat;
 pub mod kernel32;
 pub mod light;
@@ -773,6 +774,8 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (fps::RENDER_START, fps::render_start),
     (fps::RENDER_END, fps::render_end),
     (fps::UNPAUSED, fps::unpaused),
+    (anim::MODEL_DRAW, anim::model_draw),
+    (anim::PART_MATRIX, anim::part_matrix),
     (cheats::FRAME_WAIT, cheats::frame_wait),
     (savestate::MISSION_LOOP, savestate::mission_loop),
     (progress_stats::SCORE_SCREEN, progress_stats::score_screen),
@@ -845,6 +848,7 @@ pub fn run_game(img: &Image, game_dir: PathBuf) -> u32 {
     m.map(STACK_LO, STACK_HI);
     m.map(THUNK_LO, THUNK_LO + 4 * THUNK_N);
     m.map(RET_MAGIC, RET_MAGIC + 0x1000);
+    m.map(anim::SCRATCH, anim::SCRATCH + anim::SCRATCH_SIZE);
     init_tib(TIB, STACK_LO, STACK_HI);
 
     let mut missing = Vec::new();

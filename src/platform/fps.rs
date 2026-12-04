@@ -409,9 +409,27 @@ static UNPAUSED_DRAWN: AtomicU32 = AtomicU32::new(0);
 static VIEWS_KEPT: Mutex<Option<Vec<Vec<u8>>>> = Mutex::new(None);
 /// When the next picture is due (ticks).
 static NEXT: Mutex<f64> = Mutex::new(0.0);
+/// The game time the render block running shows (`anim.rs`; none: things as they are).
+static SHOWN: Mutex<Option<f64>> = Mutex::new(None);
+
+/// The game time the render block running shows, when it shows another than the game's.
+pub fn shown_time() -> Option<f64> {
+    *SHOWN.lock().unwrap()
+}
+
+/// The render block running is the game's own frame (not a picture in between).
+pub fn own_frame() -> bool {
+    !SHOWING.load(Ordering::Relaxed)
+}
+
+/// The game time of the last frame (ticks).
+pub fn game_time() -> f64 {
+    mem().rd32(GAME_TIME.at()) as f64
+}
 
 /// A savestate was loaded: the places and times kept are of another time.
 pub fn forget() {
+    super::anim::forget();
     HISTORY.lock().unwrap().clear();
     *BEHIND.lock().unwrap() = None;
     *NEXT.lock().unwrap() = 0.0;
@@ -450,6 +468,12 @@ pub fn render_start(c: &mut Cpu) {
     };
     // the game time this picture shows (`framelog`): the game's own unless moved below
     let mut shown_at = (!second && super::framelog::on()).then(|| (ticks(), m.rd32(GAME_TIME.at()) as f64));
+    if !second {
+        *SHOWN.lock().unwrap() = None;
+        if !showing {
+            super::anim::log_frame();
+        }
+    }
     if active() && !second {
         let now = ticks();
         let mut history = HISTORY.lock().unwrap();
@@ -503,6 +527,7 @@ pub fn render_start(c: &mut Cpu) {
                 if let Some(s) = &mut shown_at {
                     s.1 = at;
                 }
+                *SHOWN.lock().unwrap() = Some(at);
                 *REAL.lock().unwrap() = Some(Kept { real, shown: Places::now() });
                 // the two-view frame ran the visibility pass before, with the real camera: the
                 // terrain and walls it chose did not fit the camera drawn with (they shook)
@@ -547,6 +572,7 @@ pub fn render_end(c: &mut Cpu) {
     if let Some(kept) = REAL.lock().unwrap().take() {
         kept.put_back();
     }
+    *SHOWN.lock().unwrap() = None;
 }
 
 /// 0x44fd20 (in the game's own frame, when not paused): with the real places. No pictures
