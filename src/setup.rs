@@ -194,35 +194,21 @@ pub fn inspect_game_image(path: &Path) -> Result<GameImageInfo, String> {
     })
 }
 
-/// Install a validated PC image into a managed root without overwriting an installation or
-/// deleting the source. Partial work is confined to a unique staging directory.
+/// Install a validated PC image, or a folder holding the game (a copied CD or an installed
+/// game), into a managed root without overwriting an installation or changing the source.
+/// Partial work is confined to a unique staging directory.
 pub fn install_launcher_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
+    if image.is_dir() {
+        return install_launcher_folder(image, root);
+    }
     inspect_game_image(image)?;
-    let game = root.join(GAME);
-    // The folder may hold settings made before the first start (registry.txt ...): kept, the
-    // game's files go in beside them; game files already there are never overwritten.
-    if let Some(name) = ["FCopLAPD.exe", "febmp.bin", "missions"].into_iter().find(|n| game.join(n).exists()) {
-        return Err(format!("{} already exists; the launcher will not overwrite it", game.join(name).display()));
-    }
-    std::fs::create_dir_all(root).map_err(|e| format!("Cannot create {}: {e}", root.display()))?;
-    let mut staging = None;
-    for n in 0..1000u32 {
-        let candidate = root.join(format!(".fcop-install-{}-{n}", std::process::id()));
-        match std::fs::create_dir(&candidate) {
-            Ok(()) => { staging = Some(candidate); break; }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Cannot create staging directory: {e}")),
-        }
-    }
-    let staging = staging.ok_or_else(|| "Cannot create a unique staging directory".to_string())?;
-    let result = (|| {
+    install_staged(root, |staging| {
         let mut iso = Iso::open(image).ok_or_else(|| format!("Cannot open {}", image.display()))?;
         let top = iso.root();
         let (dir, exe) = iso.find(&top, "FCopLAPD.exe", 6).ok_or_else(|| "Game executable not found".to_string())?;
         let bitmap = iso.get(&dir, "febmp.bin").filter(|e| !e.dir).ok_or_else(|| "febmp.bin not found".to_string())?;
         let missions = iso.get(&dir, "missions").filter(|e| e.dir).ok_or_else(|| "missions folder not found".to_string())?;
         let staged_game = staging.join(GAME);
-        std::fs::create_dir(&staged_game).map_err(|e| e.to_string())?;
         for (entry, name) in [(&exe, "FCopLAPD.exe"), (&bitmap, "febmp.bin")] {
             let mut bytes = Vec::new();
             iso.read(entry, &mut bytes).map_err(|e| e.to_string())?;
@@ -238,11 +224,85 @@ pub fn install_launcher_image(image: &Path, root: &Path) -> Result<PathBuf, Stri
         if let Some(dir) = videos.filter(|_| !root.join(VIDEO).exists()) {
             iso.extract_new(&dir, &staging.join(VIDEO)).map_err(|e| format!("Cannot extract videos: {e}"))?;
         }
+        Ok(())
+    })
+}
+
+/// The game in a folder (FCopLAPD.exe at most 6 folders down, febmp.bin and missions beside
+/// it), copied; the videos from the folder holding intro.mpg.
+fn install_launcher_folder(source: &Path, root: &Path) -> Result<PathBuf, String> {
+    let (src, dst) = (std::fs::canonicalize(source).map_err(|e| format!("Cannot open {}: {e}", source.display()))?, std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    if src.starts_with(&dst) || dst.starts_with(&src) {
+        return Err(format!("Choose a folder outside {}", root.display()));
+    }
+    let exe = find(source, "FCopLAPD.exe", 6).ok_or_else(|| format!("{} does not contain FCopLAPD.exe", source.display()))?;
+    check(&exe)?;
+    let dir = exe.parent().unwrap_or(source).to_path_buf();
+    let bitmap = named(&dir, "febmp.bin").map(|n| dir.join(n)).filter(|p| p.is_file());
+    let missions = named(&dir, "missions").map(|n| dir.join(n)).filter(|p| p.is_dir());
+    let (Some(bitmap), Some(missions)) = (bitmap, missions) else {
+        return Err(format!("{} does not contain the required game files (febmp.bin, missions)", dir.display()));
+    };
+    install_staged(root, |staging| {
+        let staged_game = staging.join(GAME);
+        std::fs::copy(&exe, staged_game.join("FCopLAPD.exe")).map_err(|e| format!("Cannot copy FCopLAPD.exe: {e}"))?;
+        std::fs::copy(&bitmap, staged_game.join("febmp.bin")).map_err(|e| format!("Cannot copy febmp.bin: {e}"))?;
+        check(&staged_game.join("FCopLAPD.exe"))?;
+        copy_dir(&missions, &staged_game.join("missions")).map_err(|e| format!("Cannot copy missions: {e}"))?;
+        let videos = find(source, "intro.mpg", 6).and_then(|p| p.parent().map(Path::to_path_buf));
+        if let Some(videos) = videos.filter(|_| !root.join(VIDEO).exists()) {
+            copy_dir(&videos, &staging.join(VIDEO)).map_err(|e| format!("Cannot copy videos: {e}"))?;
+        }
+        Ok(())
+    })
+}
+
+/// Copy a folder and everything in it (links are not followed).
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let t = e.file_type()?;
+        if t.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else if t.is_file() {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Run `fill` on a staging directory in `root` (the game's files into `GAME` there, made for it,
+/// the videos into `VIDEO`), then move them into place. The game folder may hold settings made
+/// before the first start (registry.txt ...): kept, the game's files go in beside them; game
+/// files already there are never overwritten.
+fn install_staged(root: &Path, fill: impl FnOnce(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    let game = root.join(GAME);
+    if let Some(name) = ["FCopLAPD.exe", "febmp.bin", "missions"].into_iter().find(|n| game.join(n).exists()) {
+        return Err(format!("{} already exists; the launcher will not overwrite it", game.join(name).display()));
+    }
+    std::fs::create_dir_all(root).map_err(|e| format!("Cannot create {}: {e}", root.display()))?;
+    let mut staging = None;
+    for n in 0..1000u32 {
+        let candidate = root.join(format!(".fcop-install-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => { staging = Some(candidate); break; }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot create staging directory: {e}")),
+        }
+    }
+    let staging = staging.ok_or_else(|| "Cannot create a unique staging directory".to_string())?;
+    let result = (|| {
+        let staged_game = staging.join(GAME);
+        std::fs::create_dir(&staged_game).map_err(|e| e.to_string())?;
+        fill(&staging)?;
+        // files copied from a CD are read-only; the game writes into its folder
+        writable(&staging);
         // Keep a failed video publish from leaving a game that cannot be retried.
         if staging.join(VIDEO).exists() {
             std::fs::rename(staging.join(VIDEO), root.join(VIDEO)).map_err(|e| format!("Cannot install videos: {e}"))?;
         }
         if game.is_dir() {
+            // the EXE last: a game stopped half-way is not taken for installed
             for name in ["febmp.bin", "missions", "FCopLAPD.exe"] {
                 std::fs::rename(staged_game.join(name), game.join(name)).map_err(|e| format!("Cannot install game: {e}"))?;
             }

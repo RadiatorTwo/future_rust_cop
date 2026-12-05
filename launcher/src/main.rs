@@ -260,7 +260,7 @@ impl App {
                 installed(&root)?
             } else {
                 if options.iso.trim().is_empty() {
-                    return Err("Choose a PC game disc image first (General).".into());
+                    return Err("Choose a PC game disc image or folder first (General).".into());
                 }
                 progress("Installing the game...");
                 fcop::setup::install_launcher_image(Path::new(&options.iso), &root)?
@@ -350,11 +350,16 @@ impl App {
 
     fn general_tab(&mut self, ui: &mut egui::Ui) {
         section(ui, "Game");
-        ui.label(RichText::new("PC disc image (.iso, .bin, .img): installed at the first Play, never changed.").color(theme::TEXT_DIM));
+        ui.label(RichText::new("PC disc image (.iso, .bin, .img) or a folder with the game (a copied CD, an installed game): installed at the first Play, never changed.").color(theme::TEXT_DIM));
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.settings.iso).desired_width(ui.available_width() - 150.0).hint_text("No image chosen"));
-            if button(ui, "Browse").clicked()
+            ui.add(egui::TextEdit::singleline(&mut self.settings.iso).desired_width(ui.available_width() - 260.0).hint_text("No image or folder chosen"));
+            if button(ui, "Image").clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("Disc image", &["iso", "bin", "img"]).pick_file()
+            {
+                self.settings.iso = p.display().to_string();
+            }
+            if button(ui, "Folder").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
             {
                 self.settings.iso = p.display().to_string();
             }
