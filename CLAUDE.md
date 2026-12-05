@@ -104,6 +104,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   the dialogs' font through `gl.rs`, its texts sent line by line on its stdin (end of input:
   it closes; after an error it waits for Close).
   The release ships `dist/game_files/README.txt` (kept there).
+- Icon: `assets/fcop.ico` (the user's). Windows: resource 1 of fcop.exe and fcop-launcher.exe
+  (`assets/fcop.rc`, `embed-resource` in build.rs / launcher/build.rs); `src/icon.rs` sets it on
+  winit windows (Windows from the resource, else RGBA from the .ico's largest PNG: X11) and gives
+  the launcher's egui icon.
 - `src/main.rs`: compiles the EXE and runs the game (a release build has no console window:
   messages go to the console it was started from or a redirection, else to fcop.log next to
   fcop.exe; debug builds keep the console) (`fcop [exe]`, the EXE checked too;
@@ -850,8 +854,8 @@ macOS (Apple Silicon, first built 2026-11-24): windows only on the main thread, 
 there (main.rs), its 256 MB stack from `build.rs` (`-stack_size`); 16 KB pages (`Memory::map`
 rounds to them); the guest space cannot be below 4 GB (__PAGEZERO), so its base is read at run
 time; the splash is the Linux one (second process, no Dock icon of its own); no fault reports
-(`catch_faults`). `tools/macos-app.sh` builds fcop.app (ad-hoc signed; its icon drawn by `examples/icon.rs`,
-a star on a shield, made an .icns with sips and iconutil) and its .dmg (hdiutil); inside an
+(`catch_faults`). `tools/macos-app.sh` builds fcop.app (ad-hoc signed; its icon `assets/fcop.ico`'s
+largest picture, written by `examples/icon.rs`, made an .icns with sips and iconutil) and its .dmg (hdiutil); inside an
 app (`setup::app_folder`: the program in Contents/MacOS) the player's folder is
 ~/Library/Application Support/fcop (game_files, CD images, fcop.log for stdout/stderr). The
 error window has an Open Folder button (Linux too: `xdg-open`; the child process finds the
