@@ -22,7 +22,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(concat!("Future Cop: L.A.P.D. - Launcher v", env!("CARGO_PKG_VERSION")))
             .with_inner_size([780.0, 620.0])
-            .with_min_inner_size([700.0, 560.0]),
+            .with_min_inner_size([700.0, 560.0])
+            .with_icon(fcop::icon::rgba().map(|(rgba, width, height)| egui::IconData { rgba, width, height }).unwrap_or_default()),
         ..Default::default()
     };
     eframe::run_native("fcop-launcher", options, Box::new(|cc| {

@@ -671,7 +671,7 @@ impl App {
             .ok()
             .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))))
             .or_else(super::display::chosen);
-        let attrs = Window::default_attributes().with_title(title);
+        let attrs = crate::icon::with_icon(Window::default_attributes().with_title(title));
         let attrs = attrs.with_fullscreen(super::display::fullscreen().then_some(winit::window::Fullscreen::Borderless(None)));
         let attrs = match size {
             Some((w, h)) => attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),

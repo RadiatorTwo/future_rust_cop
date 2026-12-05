@@ -11,15 +11,16 @@ app=target/fcop.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp target/release/fcop "$app/Contents/MacOS/fcop"
-# the icon: drawn by examples/icon.rs, every size macOS asks for
+# the icon: assets/fcop.ico's largest picture (256) by examples/icon.rs, the sizes up to it
 icons=target/fcop.iconset
 rm -rf "$icons"
 mkdir -p "$icons" "$app/Contents/Resources"
 cargo run -q --release --example icon -- target/icon.png
-for s in 16 32 128 256 512; do
+for s in 16 32 128; do
     sips -z $s $s target/icon.png --out "$icons/icon_${s}x${s}.png" >/dev/null
     sips -z $((s * 2)) $((s * 2)) target/icon.png --out "$icons/icon_${s}x${s}@2x.png" >/dev/null
 done
+cp target/icon.png "$icons/icon_256x256.png"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/fcop.icns"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

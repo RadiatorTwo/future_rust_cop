@@ -82,6 +82,8 @@ mod win {
                 lpfnWndProc: Some(proc_),
                 hInstance: inst,
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                // the program's icon, resource 1 (assets/fcop.rc)
+                hIcon: LoadIconW(inst, 1 as _),
                 hbrBackground: (COLOR_BTNFACE + 1) as usize as HBRUSH,
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
@@ -409,7 +411,7 @@ mod unix {
             if self.window.is_some() {
                 return;
             }
-            let attrs = Window::default_attributes()
+            let attrs = crate::icon::with_icon(Window::default_attributes())
                 .with_title("Future Cop: L.A.P.D.")
                 .with_inner_size(winit::dpi::LogicalSize::new(2 * W, 2 * H))
                 .with_resizable(false);

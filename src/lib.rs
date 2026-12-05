@@ -5,6 +5,7 @@
 
 pub mod discover;
 pub mod export;
+pub mod icon;
 pub mod image;
 pub mod iso;
 pub mod jit;
