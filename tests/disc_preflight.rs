@@ -42,9 +42,12 @@ fn supported_disc_installs_without_overwriting_or_changing_source() {
     let original = std::fs::metadata(&image).unwrap();
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("fcop-install-test-{}-{nonce}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
+    // settings made in the launcher before the first start: kept by the install
+    std::fs::create_dir_all(root.join("FCopLAPD")).unwrap();
+    std::fs::write(root.join("FCopLAPD").join("registry.txt"), "kept").unwrap();
 
     let exe = install_launcher_image(&image, &root).expect("install disc");
+    assert_eq!(std::fs::read_to_string(root.join("FCopLAPD").join("registry.txt")).unwrap(), "kept");
     assert_eq!(fcop::setup::check(&exe).unwrap().name, info.version);
     assert!(root.join("FCopLAPD").join("febmp.bin").is_file());
     assert!(root.join("FCopLAPD").join("missions").is_dir());

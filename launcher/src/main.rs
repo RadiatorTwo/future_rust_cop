@@ -190,13 +190,9 @@ impl App {
     }
 
     fn reload(&mut self) {
-        let game = game_dir();
-        if !game.is_dir() {
-            self.game = None;
-            self.status = "Install the game (Play) before editing its settings.".into();
-            return;
-        }
-        match Game::load(&game) {
+        // before the first start too: the folder the game will be installed in (defaults while
+        // it has no registry.txt; made when the settings are saved, the install keeps them)
+        match Game::load(&game_dir()) {
             Ok(g) => {
                 self.resolutions = resolutions(g.size);
                 self.game = Some(g);
@@ -219,6 +215,10 @@ impl App {
             return false;
         }
         if let Some(g) = &self.game {
+            if let Err(e) = std::fs::create_dir_all(game_dir()) {
+                self.status = format!("Cannot make {}: {e}", game_dir().display());
+                return false;
+            }
             if let Err(e) = g.save(&game_dir()) {
                 self.status = e;
                 return false;
@@ -256,7 +256,7 @@ impl App {
                 return Err(format!("Game program not found: {}", binary.display()));
             }
             let root = root().join("game_files");
-            let exe = if root.join("FCopLAPD").exists() {
+            let exe = if root.join("FCopLAPD").join("FCopLAPD.exe").exists() {
                 installed(&root)?
             } else {
                 if options.iso.trim().is_empty() {
@@ -359,8 +359,10 @@ impl App {
                 self.settings.iso = p.display().to_string();
             }
         });
-        if game_dir().is_dir() {
+        if game_dir().join("FCopLAPD.exe").is_file() {
             ui.label(RichText::new(format!("Installed in {}", game_dir().display())).color(theme::TEXT_DIM));
+        } else {
+            ui.label(RichText::new("Not installed yet: the settings in the other tabs can be made now, the game starts with them.").color(theme::TEXT_DIM));
         }
         ui.add_space(6.0);
         section(ui, "Start");
@@ -416,7 +418,7 @@ impl App {
             section(ui, "Menu music");
             ui.label(RichText::new("The menus play the chosen tracks at random.").color(theme::TEXT_DIM));
             if g.tracks.is_empty() {
-                ui.label("No tracks found.");
+                ui.label(if game_dir().join("missions").is_dir() { "No tracks found." } else { "The tracks are listed once the game is installed." });
             }
             let half = g.tracks.len().div_ceil(2);
             ui.columns(2, |cols| {

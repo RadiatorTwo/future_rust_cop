@@ -199,8 +199,10 @@ pub fn inspect_game_image(path: &Path) -> Result<GameImageInfo, String> {
 pub fn install_launcher_image(image: &Path, root: &Path) -> Result<PathBuf, String> {
     inspect_game_image(image)?;
     let game = root.join(GAME);
-    if game.exists() {
-        return Err(format!("{} already exists; the launcher will not overwrite it", game.display()));
+    // The folder may hold settings made before the first start (registry.txt ...): kept, the
+    // game's files go in beside them; game files already there are never overwritten.
+    if let Some(name) = ["FCopLAPD.exe", "febmp.bin", "missions"].into_iter().find(|n| game.join(n).exists()) {
+        return Err(format!("{} already exists; the launcher will not overwrite it", game.join(name).display()));
     }
     std::fs::create_dir_all(root).map_err(|e| format!("Cannot create {}: {e}", root.display()))?;
     let mut staging = None;
@@ -240,7 +242,13 @@ pub fn install_launcher_image(image: &Path, root: &Path) -> Result<PathBuf, Stri
         if staging.join(VIDEO).exists() {
             std::fs::rename(staging.join(VIDEO), root.join(VIDEO)).map_err(|e| format!("Cannot install videos: {e}"))?;
         }
-        std::fs::rename(&staged_game, &game).map_err(|e| format!("Cannot install game: {e}"))?;
+        if game.is_dir() {
+            for name in ["febmp.bin", "missions", "FCopLAPD.exe"] {
+                std::fs::rename(staged_game.join(name), game.join(name)).map_err(|e| format!("Cannot install game: {e}"))?;
+            }
+        } else {
+            std::fs::rename(&staged_game, &game).map_err(|e| format!("Cannot install game: {e}"))?;
+        }
         Ok(game.join("FCopLAPD.exe"))
     })();
     if let Err(e) = std::fs::remove_dir_all(&staging) {
