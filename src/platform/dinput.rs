@@ -1135,7 +1135,7 @@ pub fn ps1_profile() -> u32 {
         // forward, back, turn right, turn left, gun, action, special, jump, map, camera, jink
         // left, jink right, heavy weapon, change target (the order of controls.txt)
         let keys = [0x14, 0x15, 0x13, 0x12, 4, 6, 2, 5, 9, 8, 1, 0, 3, 7];
-        for (action, key) in keys.into_iter().enumerate() {
+        for (action, key) in keys.into_iter().chain([super::transform::PAD_BUTTON]).enumerate() {
             m.wr32(t + 8 * action as u32, 1);
             m.wr32(t + 8 * action as u32 + 4, key);
         }
@@ -1153,13 +1153,23 @@ pub fn xbox_profile() -> u32 {
         for i in 0..PROFILE_SIZE / 4 {
             m.wr32(t + 4 * i, m.rd32(PROFILES[0].at() + PROFILE_SIZE + 4 * i));
         }
-        // turn right, turn left, jink left, jink right (the order of controls.txt)
-        for (action, key) in [(2, RIGHT_RIGHT), (3, RIGHT_LEFT), (10, 0x12), (11, 0x13)] {
+        // turn right, turn left, jink left, jink right (the order of controls.txt), Transform
+        for (action, key) in [(2, RIGHT_RIGHT), (3, RIGHT_LEFT), (10, 0x12), (11, 0x13),
+                              (super::transform::SLOT, super::transform::PAD_BUTTON)] {
             m.wr32(t + 8 * action, 1);
             m.wr32(t + 8 * action + 4, key);
         }
         t
     })
+}
+
+/// The profile table of a player's choice (ours for 3 and 4).
+pub fn profile_table(player: u32, choice: u32) -> u32 {
+    match choice {
+        XBOX_CHOICE => xbox_profile(),
+        PS1_CHOICE => ps1_profile(),
+        c => PROFILES[player.min(1) as usize].at() + c.min(2) * PROFILE_SIZE,
+    }
 }
 
 /// Our profile choice for the table pointer the game computed for this player (each player can
@@ -1177,7 +1187,10 @@ pub fn profile_apply(c: &mut Cpu) {
     if let Some(choice) = choice {
         m.wr32(table, if choice == PS1_CHOICE { ps1_profile() } else { xbox_profile() });
     }
+    let (dialog, shown) = (m.rd32(c.r[ESP] + 4), m.rd32(table));
     call_original(c, PROFILE_APPLY.at());
+    // the 15th pair, Transform, in our row (`transform.rs`)
+    super::transform::show(c, dialog, player, shown);
     if let Some(choice) = choice.filter(|_| super::gamepad::editing()) {
         super::gamepad::reset_secondary_profile(player, choice == XBOX_CHOICE);
     }

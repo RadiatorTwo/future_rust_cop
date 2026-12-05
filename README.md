@@ -199,10 +199,15 @@ The default layout (Xbox controller):
 | LB / RB | jink |
 | Back | map |
 | R3 | camera |
+| L3 | transform |
 | Start | pause |
 | D-pad | free to use |
 
 The sticks are analog: push them a little and the robot moves slowly. (Not in network games.)
+
+Transforming has a binding of its own (the game's way, Action and Change Target together,
+still works): L3 on the pad, C on player 1's keyboard and NumPad3 on player 2's. It is the
+last row, **Transform**, in the Keyboard and Gamepad dialogs.
 "Choose Controller Profile" in the Gamepad dialog also offers "DualSense (PS1)", the
 PlayStation version's layout.
 

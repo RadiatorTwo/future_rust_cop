@@ -285,6 +285,20 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   the `unlock` cheat and the menu's weapon arrows (162,369 / 162,418 / 162,467)). Transform on PC: Action + Change Target held (X + S here).
   Community reference with emulator traces: `FutureCop-PS1-Rumble-Reference/` (not ours to
   commit).
+- `transform.rs`: a Transform binding (issue #67). The game transforms while Action and Change
+  Target are held (robot_physics 0x442120 at 0x4421a3: robot bits 0x2000000 / 0x800000, made by
+  0x4464e0 from read_controls' 0x400000 / 0x800000). The binding tables (0x511c20 / 0x511ca0)
+  have room for 16 pairs, the game uses 14, its profiles hold 15 (the 15th (0, 0), copied by
+  controls_default 0x417aa0): the 15th is Transform. read_controls 0x416120 hooked: that binding
+  down (through binding_down, so gamepad.txt counts) sets both bits (network packets carry
+  them). Defaults: keyboard C (player 1) / NumPad3 (player 2), every pad profile L3 (button 10).
+  controls.txt and gamepad.txt get two lines after their 28 (player 1, player 2; the game reads
+  28); a file without them takes the chosen profile's (controls_default hooked). Controller
+  dialog: a "Transform" row below Camera Key (`extend::TRANSFORM_BOXES`, copies of the Camera
+  boxes at y 224; the pad dialog's Vibration rows moved below it); a click makes it the box the
+  game's key hook and pad capture write into ([0x498cf8], inverted as 0x4030f7 does), OK keeps
+  its texts (`transform::dialog_ok`), parsed into the table when controls_save 0x417bc0 runs;
+  the profile_apply hook shows a profile's 15th pair there.
 - `menupad.rs`: menus by gamepad (issue #8). The main menu knows only the mouse: the window
   procedure passes WM_MOUSEMOVE to 0x40bb40 and buttons to 0x40bbe0, which test the items of
   the menu [0x511e44] (4 panels: items +0xc, count +0x10; item 0x2c bytes: x +8, y +0xc,

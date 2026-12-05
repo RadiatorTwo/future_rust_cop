@@ -42,8 +42,14 @@ const AUDIO_BUTTON: u32 = 1100;
 const AUDIO: u32 = 152;
 const AUDIO_OK: u32 = 1104;
 const AUDIO_CANCEL: u32 = 1105;
+/// Controller dialog: each player's Transform binding (`transform.rs`), boxes as the game's.
+pub const TRANSFORM_BOXES: [u32; 2] = [FIRST_OURS + 46, FIRST_OURS + 47];
+/// The game's Camera Key boxes, label and the y of the row below them.
+const CAMERA_BOXES: [u32; 2] = [1065, 1067];
+const CAMERA_LABEL: u32 = 1063;
+const TRANSFORM_Y: i32 = 224;
 /// Track checkbox IDs fit within the dialog's reserved range for our controls.
-const MENU_MUSIC_FIRST: u32 = FIRST_OURS + 46;
+const MENU_MUSIC_FIRST: u32 = FIRST_OURS + 48;
 const MENU_MUSIC_LIMIT: usize = (FIRST_OURS + 0x100 - MENU_MUSIC_FIRST) as usize;
 /// Its gamma slider (shown with Glide); the game reads it only when Glide starts.
 const GAMMA: u32 = 1118;
@@ -264,18 +270,38 @@ pub fn adjust(template: u32, t: &mut Template) {
             t.items.push(Item { class: Class::Static, id: u32::MAX, text: "No tracks found".into(), style: VISIBLE, ex_style: 0, rect: [14, y + 12, t.rect[2] - 28, 9] });
         }
     }
+    if template == crate::platform::gamepad::CONTROLLER {
+        // Transform below Camera Key (y 210...223), as its row: between OK and Cancel, which
+        // stay where they are
+        let like = |t: &Template, id: u32| t.items.iter().find(|i| i.id == id).cloned();
+        if let Some(mut label) = like(t, CAMERA_LABEL) {
+            label.id = u32::MAX;
+            label.text = "Transform".into();
+            label.rect[1] += TRANSFORM_Y - 210;
+            t.items.push(label);
+        }
+        for (camera, id) in CAMERA_BOXES.into_iter().zip(TRANSFORM_BOXES) {
+            if let Some(mut b) = like(t, camera) {
+                b.id = id;
+                b.rect[1] = TRANSFORM_Y;
+                t.items.push(b);
+            }
+        }
+        // its bottom 237 met the dialog's (238): a little room below
+        t.rect[3] += 3;
+    }
     if template == crate::platform::gamepad::CONTROLLER && pad {
-        // below each column's last binding (Camera Key, y 210...223), auto check boxes, a row
-        // each; the dialog a row taller, OK and Cancel down with its bottom (all moved down
-        // below by the rows on top)
+        // below the Transform row (y 224...237), auto check boxes, a row each; the dialog two
+        // rows taller (and the 3 for the Transform row), OK and Cancel down with its bottom
+        // (all moved down below by the rows on top)
         for ((v, a), x) in VIBRATION.into_iter().zip(ADVANCED_RUMBLE).zip([51, 235]) {
-            t.items.push(Item { class: Class::Button, id: v, text: "Vibration".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 225, 110, 10] });
-            t.items.push(Item { class: Class::Button, id: a, text: "Advanced Rumble".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 237, 110, 10] });
+            t.items.push(Item { class: Class::Button, id: v, text: "Vibration".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 239, 110, 10] });
+            t.items.push(Item { class: Class::Button, id: a, text: "Advanced Rumble".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 251, 110, 10] });
         }
         for i in t.items.iter_mut().filter(|i| CONTROLLER_OK_CANCEL.contains(&i.id)) {
-            i.rect[1] += 12;
+            i.rect[1] += 26;
         }
-        t.rect[3] += 12;
+        t.rect[3] += 26;
         // on top: each player's pad, the button pictures, the second set of bindings
         let y = 43;
         for i in &mut t.items {
@@ -459,6 +485,9 @@ pub fn adjust(template: u32, t: &mut Template) {
 }
 
 pub fn init(d: &mut Dialog) {
+    if d.template == crate::platform::gamepad::CONTROLLER {
+        crate::platform::transform::dialog_open();
+    }
     if d.template == AUDIO {
         for (i, (_, on)) in crate::platform::menumusic::choices().into_iter().take(MENU_MUSIC_LIMIT).enumerate() {
             if let Some(c) = d.control(MENU_MUSIC_FIRST + i as u32) {
@@ -710,6 +739,19 @@ pub fn command(d: &mut Dialog, id: u32) -> Option<After> {
             d.result = Some(GAMEPAD_SECONDARY);
             None
         }
+        // a Transform box: the one the game's key hook and pad capture write into, as the
+        // game's boxes do on a click (0x4030f7: the old one shown plain, this one inverted)
+        id if TRANSFORM_BOXES.contains(&id) && d.template == crate::platform::gamepad::CONTROLLER => {
+            let field = crate::platform::user32::CONTROLLER_FIELD.at();
+            if let Some(c) = d.control(mem().rd32(field)) {
+                c.inverted = false;
+            }
+            if let Some(c) = d.control(id) {
+                c.inverted = true;
+            }
+            mem().wr32(field, id);
+            None
+        }
         XBOX => {
             // as the game's profile buttons: show its bindings, remember the choice
             mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::XBOX_CHOICE);
@@ -748,6 +790,12 @@ pub fn join_address() -> String {
 }
 
 pub fn ok(d: &mut Dialog) {
+    if d.template == crate::platform::gamepad::CONTROLLER {
+        let text = |id| d.control(id).map(|c| c.text.clone());
+        if let [Some(a), Some(b)] = TRANSFORM_BOXES.map(text) {
+            crate::platform::transform::dialog_ok([a, b]);
+        }
+    }
     for (p, id) in VIBRATION.into_iter().enumerate() {
         if let Some(on) = d.control(id).map(|c| c.check != 0) {
             crate::platform::rumble::set_enabled(p, on);
