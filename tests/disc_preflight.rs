@@ -57,3 +57,23 @@ fn supported_disc_installs_without_overwriting_or_changing_source() {
     assert_eq!(after.modified().ok(), original.modified().ok());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "requires FCOP_TEST_DIR pointing to a folder holding the game (FCopLAPD.exe, febmp.bin, missions)"]
+fn game_folder_installs_as_a_copy_keeping_settings() {
+    let source = std::path::PathBuf::from(std::env::var_os("FCOP_TEST_DIR").expect("set FCOP_TEST_DIR"));
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("fcop-folder-test-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(root.join("FCopLAPD")).unwrap();
+    std::fs::write(root.join("FCopLAPD").join("registry.txt"), "kept").unwrap();
+
+    let exe = install_launcher_image(&source, &root).expect("install folder");
+    assert!(fcop::setup::check(&exe).is_ok());
+    assert!(root.join("FCopLAPD").join("febmp.bin").is_file());
+    assert!(root.join("FCopLAPD").join("missions").read_dir().unwrap().next().is_some());
+    assert_eq!(std::fs::read_to_string(root.join("FCopLAPD").join("registry.txt")).unwrap(), "kept");
+    assert!(fcop::setup::check(&source.join("FCopLAPD.exe")).is_ok(), "source left alone");
+    assert!(install_launcher_image(&source, &root).is_err());
+    assert!(install_launcher_image(&root, &root).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

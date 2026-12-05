@@ -839,7 +839,8 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   navy, pill buttons with a glow, Orbitron (OFL) for titles; `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; in the Windows and Linux releases, not in the macOS app): it
   installs from an image, edits registry.txt (also before the first start: the settings go
   into the game folder made for them, `install_launcher_image` puts the game's files in beside
-  them; Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`; its version in `launcher/Cargo.toml` too. `fcop --cache-only` /
+  them; besides an image a folder can be chosen, a copied CD or an installed game: copied, the
+  source unchanged; Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`; its version in `launcher/Cargo.toml` too. `fcop --cache-only` /
   `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
   up and compiles as before (the fork made Windows need the launcher; the user kept ours).
 
