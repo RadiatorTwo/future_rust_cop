@@ -14,7 +14,7 @@
 //! gamepad.txt instead, and `end` puts the game's back.
 
 use crate::ver::Us;
-use super::{alloc, cstr, dinput, free, game_dir, guest_call, log, mem, put_cstr};
+use super::{alloc, cstr, dinput, free, game_dir, guest_call, log, mem, put_cstr, transform};
 use crate::rt::{Cpu, EAX, ESP, call_original};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,8 @@ pub const CONTROLLER_PROC: Us = Us(0x402bb0);
 const BINDINGS: Us = Us(0x511c20);
 const SIZE: u32 = 0x80;
 const ACTIONS: u32 = 14;
+/// With ours, Transform (`transform.rs`), the 15th pair.
+const SLOTS: u32 = ACTIONS + 1;
 /// The default profiles the Controller dialog's OK sets (two dwords).
 const PROFILE_CHOICES: Us = Us(0x4a01b0);
 const FILE: &str = "gamepad.txt";
@@ -51,8 +53,8 @@ static KEPT: Mutex<Option<(Vec<u8>, [u32; 2])>> = Mutex::new(None);
 static AMOUNTS: Mutex<[[Option<f32>; ACTIONS as usize]; 2]> = Mutex::new([[None; ACTIONS as usize]; 2]);
 
 /// Last reported original/mapped binding states, for opt-in input diagnostics.
-static INPUT_TRACE: Mutex<[[Option<(bool, bool)>; ACTIONS as usize]; 2]> =
-    Mutex::new([[None; ACTIONS as usize]; 2]);
+static INPUT_TRACE: Mutex<[[Option<(bool, bool)>; SLOTS as usize]; 2]> =
+    Mutex::new([[None; SLOTS as usize]; 2]);
 
 fn trace_binding(player: u32, action: u32, game: (u32, u32), ours: (u32, u32),
                  secondary: (u32, u32), game_down: bool, our_down: bool, pad: Option<dinput::Pad>) {
@@ -85,7 +87,7 @@ fn tables(c: &mut Cpu) -> u32 {
     m.slice(a, 4 * SIZE as usize).fill(0);
     let xbox = dinput::xbox_profile();
     for p in 0..2 {
-        for i in 0..ACTIONS * 2 {
+        for i in 0..SLOTS * 2 {
             m.wr32(a + SIZE * p + 4 * i, m.rd32(xbox + 4 * i));
         }
     }
@@ -129,8 +131,8 @@ pub fn select_secondary(secondary: bool) {
 fn load(c: &mut Cpu, table: u32, file: &str) {
     let Ok(text) = std::fs::read_to_string(game_dir().join(file)) else { return };
     let buf = alloc(0x80);
-    for (k, line) in text.lines().take(2 * ACTIONS as usize).enumerate() {
-        let (p, i) = (k as u32 / ACTIONS, k as u32 % ACTIONS);
+    for (k, line) in text.lines().enumerate() {
+        let Some((p, i)) = transform::line_slot(k) else { break };
         let entry = table + SIZE * p + 8 * i;
         if line.trim().eq_ignore_ascii_case("Unbound") {
             mem().wr32(entry, 0);
@@ -158,6 +160,7 @@ fn save(c: &mut Cpu, table: u32, file: &str) {
             out += "\r\n";
         }
     }
+    out += &transform::lines(c, table);
     if let Err(e) = std::fs::write(game_dir().join(file), out) {
         log!("warn: cannot save {file}: {e}");
     }
@@ -190,7 +193,7 @@ pub fn binding_down(c: &mut Cpu) {
     call_original(c, BINDING_DOWN.at());
     let action = binding.wrapping_sub(BINDINGS.at() + SIZE * player) / 8;
     // read_controls also asks for Escape (not one of the 14)
-    if player > 1 || binding < BINDINGS.at() + SIZE * player || action >= ACTIONS || EDITING.load(Ordering::Relaxed) {
+    if player > 1 || binding < BINDINGS.at() + SIZE * player || action >= SLOTS || EDITING.load(Ordering::Relaxed) {
         return;
     }
     // Parsing saved bindings invokes guest code on the first read. Do not let those
@@ -213,7 +216,7 @@ pub fn binding_down(c: &mut Cpu) {
         _ => None,
     };
     let dpad = fallback.is_some_and(|button| {
-        !(0..2).any(|slot| (0..ACTIONS).any(|i| {
+        !(0..2).any(|slot| (0..SLOTS).any(|i| {
             i != action && read(base + slot * 2 * SIZE + SIZE * player + 8 * i) == (1, button)
         })) && pad.is_some_and(|p| dinput::dpad_axis_down(&p, ours.1))
     });
@@ -224,7 +227,9 @@ pub fn binding_down(c: &mut Cpu) {
         .into_iter()
         .filter_map(|(down, a)| if down { a } else { None })
         .reduce(f32::max);
-    AMOUNTS.lock().unwrap()[player as usize][action as usize] = if digital { None } else { amount };
+    if action < ACTIONS {
+        AMOUNTS.lock().unwrap()[player as usize][action as usize] = if digital { None } else { amount };
+    }
     if our_down {
         c.r[EAX] = c.r[EAX] & !0xff | 1;
     }
@@ -232,6 +237,7 @@ pub fn binding_down(c: &mut Cpu) {
 
 /// Saving controls.txt (the Controller dialog's OK): gamepad.txt while it shows ours.
 pub fn save_controls(c: &mut Cpu) {
+    transform::apply_pending(c);
     if editing() {
         let table = *TABLES.lock().unwrap();
         let offset = if secondary_editing() { 2 * SIZE } else { 0 };
@@ -250,6 +256,7 @@ pub fn save_controls(c: &mut Cpu) {
         c.r[ESP] += 4;
     } else {
         call_original(c, SAVE_CONTROLS.at());
+        transform::append_to_controls(c);
     }
 }
 

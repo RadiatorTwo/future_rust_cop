@@ -286,7 +286,8 @@ fn is_keyboard_hook_message(msg: u32) -> bool {
 }
 
 const CONTROLLER_KEY_HOOK: Us = Us(0x4032c0);
-const CONTROLLER_FIELD: Us = Us(0x498cf8);
+/// The Controller dialog's box waiting for a key (its id).
+pub const CONTROLLER_FIELD: Us = Us(0x498cf8);
 
 /// Mouse buttons use their Windows virtual-key codes as ordinary keyboard-device bindings.
 /// Right, middle and side clicks are not used by our dialogs. A left click is captured only when

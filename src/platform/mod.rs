@@ -48,6 +48,7 @@ pub mod stats;
 pub mod user32;
 pub mod terrain;
 pub mod tonemap;
+pub mod transform;
 pub mod walk;
 pub mod walker;
 pub mod wide;
@@ -799,6 +800,8 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (dinput::PROFILE_APPLY, dinput::profile_apply),
     (gamepad::BINDING_DOWN, gamepad::binding_down),
     (gamepad::SAVE_CONTROLS, gamepad::save_controls),
+    (transform::READ_CONTROLS, transform::read_controls),
+    (transform::CONTROLS_DEFAULT, transform::controls_default),
     (autosave::RESET_PROGRESS, autosave::reset_progress),
     (autosave::MISSION_PROGRESS, autosave::mission_progress),
     (autosave::LOAD_PROGRESS, autosave::load_progress),
@@ -840,6 +843,7 @@ pub fn run_game(img: &Image, game_dir: PathBuf) -> u32 {
     }
     let _ = FIXED.set(ranges);
     user32::single_player_keys();
+    transform::set_profiles();
     dialog::extend::restore();
     fps::init();
     glide::init();
