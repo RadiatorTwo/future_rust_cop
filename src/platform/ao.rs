@@ -268,7 +268,14 @@ uniform sampler2D gdepth;
 uniform ivec2 size;     // the target in pixels
 uniform float focal;    // pixels per unit at z = 1
 vec2 G(ivec2 q) {
-    return texelFetch(gdepth, clamp(q, ivec2(0), size - 1), 0).rg;
+    vec4 g = texelFetch(gdepth, clamp(q, ivec2(0), size - 1), 0);
+#ifdef GL_ES
+    // RGBA8 (`glide::GDEPTH_FORMAT`): 8 / z as 24 bits in RGB, the mask in A
+    float n = dot(round(g.rgb * 255.0), vec3(65536.0, 256.0, 1.0));
+    return vec2(n > 0.0 ? 8.0 * 16777215.0 / n : 0.0, g.a);
+#else
+    return g.rg;
+#endif
 }
 vec3 P(vec2 q, float z) {
     return vec3((q - vec2(size) * 0.5) * z / focal, z);

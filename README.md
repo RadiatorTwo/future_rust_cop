@@ -92,6 +92,23 @@ fcop for macOS (Apple Silicon) is an app.
 The app keeps its files in `~/Library/Application Support/fcop`: the game and your settings in
 `game_files`, the log in `fcop.log`.
 
+### Android
+
+The Android version is an early test. So far it has only been tested on one phone, a Galaxy
+S23 Ultra. The menus and videos work with touch. Missions still need touch controls.
+
+1. **Install** the APK. Start it once, so Android makes its folder.
+2. **Add the game.** Copy your CD image (or a copy of the CD) over USB into
+   `Android/data/io.github.future_rust_cop.fcop/files/game_files` and start the app again.
+
+The Depth Buffer is off by default on Android, as are the other effects. Phones differ a lot
+in what their graphics drivers can do. If an effect does not work on your phone, the game
+turns it off and keeps running.
+
+**Please tell us how it runs on your phone.** If something looks wrong or the app closes,
+open an [issue] and attach `fcop.log` from the app's `files` folder. It names your phone's
+graphics chip, which helps us most.
+
 ### Where your files are
 
 | What | Where |
@@ -416,3 +433,4 @@ How fcop works inside and what is still open: `CLAUDE.md` and `PLAN.md`.
 [iced-x86]: https://github.com/icedland/iced
 [Cranelift]: https://cranelift.dev
 [releases]: https://github.com/RadiatorTwo/future_rust_cop/releases
+[issue]: https://github.com/RadiatorTwo/future_rust_cop/issues

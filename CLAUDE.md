@@ -863,8 +863,18 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   window's events; its 256 MB stack from RUST_MIN_STACK, set by the library's .init_array
   entry in `android/src/lib.rs`), ends with ANativeActivity_finish (else Android restarts the
   process). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
-  `noperspective` dropped: w is 1). Taps: `adb shell input tap x y` (screen 1544x720, START
-  at 1018,456), screenshots `adb exec-out screencap -p`.
+  `noperspective` dropped: w is 1). The depth attachment is RGBA8 there (`glide::GDEPTH_PACKED`:
+  8 / z in 24 bits, mask in A): with MSAA Adreno broke on any attachment of more than 4 bytes
+  a sample beside the picture (black 3D picture, GPU fault with AO). DepthBuffer defaults
+  to off there. What a driver refuses is left out, logged once (`Glide::refused`): effects
+  whose shaders fail (`gl::optional`: `compile` then logs instead of panicking), the HDR or
+  multisampled target, the depth attachment. Taps: `adb shell input tap x y` (screen 1544x720, START
+  at 1018,456), screenshots `adb exec-out screencap -p`. A test run: switches into fcop.env
+  (`FCOP_NO_VIDEO=1`, `FCOP_INPUT=8000:click@484,303` starts the first mission), `adb push`,
+  `am force-stop` / `am start -n io.github.future_rust_cop.fcop/android.app.NativeActivity`,
+  screencap after ~40 s (loading is slow). A locked phone gives black screenshots: `svc power
+  stayon usb` (off again after: `false`), the user unlocks it. A GPU fault shows in logcat as
+  Adreno-GSL `log_gpu_snapshot`. Leave fcop.env empty after tests.
 
 ## Releases
 

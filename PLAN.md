@@ -185,9 +185,18 @@ Next:
         window (Android gives it only once resumed), touch = left mouse button, Back = Escape.
         `tools/android-apk.sh` builds the APK (cargo-ndk, aapt2, zipalign -P 16, debug key).
         Compiling takes 1.7 s on the phone. Menu, intro videos and the first mission run.
-  - [ ] Open: the 3D picture is black (only soft edges) with the depth buffer and MSAA both
-        on, on Adreno; either alone is fine. Not depth precision (a larger FCOP_ZSLACK made
-        it worse), not the depth format (24-bit the same). No GL errors (`FCOP_GL_DEBUG=1`).
+  - [x] The 3D picture black (or without models) with the depth buffer and MSAA both on, on
+        Adreno; with AO a GPU fault (2026-12-07). The depth attachment beside the picture:
+        with MSAA Adreno takes none of more than 4 bytes a sample there (RG32F, RGBA16F,
+        RGBA32F broke it; R32F and RG16F did not; the RGBA16F picture with HDR is fine). On
+        OpenGL ES it is RGBA8 now: 8 / z as 24 bits in RGB, the mask in A, blended apart
+        (`glide::GDEPTH_PACKED`, read by `ao::COMMON`'s G()). Checked on the phone: depth
+        buffer, AO, lights, HDR with MSAA 4x, the depth (`FCOP_GBUFFER=depth`) smooth.
+  - [x] Other phones (2026-12-07, without devices to test): the Depth Buffer is off by default
+        on Android (all effects off then); a driver refusing something turns only that off
+        (logged once): an effect's shaders (`gl::optional`, `glide::effect`), the RGBA16F
+        target (no HDR), the multisampled one (no MSAA), the depth attachment (no depth
+        effects). README asks for issues with fcop.log (it names the GPU).
   - [ ] Open: an error before the window (no game files) is only logged: show it.
   - [ ] Stage 2: gamepad axes from Android's MotionEvents (gilrs has no Android backend),
         pause/resume (the surface goes away in the background; a new activity in the same

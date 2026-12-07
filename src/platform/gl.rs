@@ -69,6 +69,31 @@ pub fn delete_program(gl: &glow::Context, p: glow::Program) {
     unsafe { gl.delete_program(p) };
 }
 
+thread_local! {
+    /// Inside `optional`: whether a shader failed there (`compile` then does not panic).
+    static SOFT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes something whose shaders a device's driver may refuse (an effect): None when one of
+/// them was not compiled or linked (logged), and the game goes on without it.
+pub fn optional<T>(make: impl FnOnce() -> T) -> Option<T> {
+    let outer = SOFT.replace(Some(false));
+    let made = make();
+    let failed = SOFT.replace(outer) == Some(true);
+    (!failed).then_some(made)
+}
+
+/// A shader not taken: a panic, or inside `optional` logged and noted.
+fn refused(what: &str, log: String) {
+    match SOFT.get() {
+        Some(_) => {
+            super::log!("warn: {what} not taken by the driver: {log}");
+            SOFT.set(Some(true));
+        }
+        None => panic!("{what}: {log}"),
+    }
+}
+
 pub fn compile(gl: &glow::Context, vs: &str, fs: &str) -> glow::Program {
     unsafe {
         let p = gl.create_program().expect("GL program");
@@ -86,13 +111,14 @@ pub fn compile(gl: &glow::Context, vs: &str, fs: &str) -> glow::Program {
             gl.shader_source(s, &format!("{GLSL}{src}"));
             gl.compile_shader(s);
             if !gl.get_shader_compile_status(s) {
-                panic!("shader: {}", gl.get_shader_info_log(s));
+                refused("shader", gl.get_shader_info_log(s));
+                return p;
             }
             gl.attach_shader(p, s);
         }
         gl.link_program(p);
         if !gl.get_program_link_status(p) {
-            panic!("shader program: {}", gl.get_program_info_log(p));
+            refused("shader program", gl.get_program_info_log(p));
         }
         p
     }
