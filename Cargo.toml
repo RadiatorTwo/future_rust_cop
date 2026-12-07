@@ -47,6 +47,10 @@ windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_Syst
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Android: the app is a NativeActivity (no Java), `android.rs`; built by `android/`
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
 [profile.dev]
 opt-level = 1
 

@@ -180,7 +180,7 @@ mod win {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 mod unix {
     use crate::platform::dialog::draw::{glyph, text_width};
     use crate::platform::gl::Gl;
@@ -468,14 +468,14 @@ mod unix {
 }
 
 /// `fcop --splash`: the start window's own process (Linux).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub use unix::child;
 
 /// Open the window (does nothing when it is open, or with FCOP_BATCH).
 pub fn show() {
     #[cfg(windows)]
     win::show();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::show();
 }
 
@@ -484,7 +484,7 @@ pub fn status(text: &str) {
     eprintln!("{text}");
     #[cfg(windows)]
     win::status(text);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::status(text);
 }
 
@@ -492,7 +492,7 @@ pub fn status(text: &str) {
 pub fn close() {
     #[cfg(windows)]
     win::close();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::close();
 }
 
@@ -501,6 +501,6 @@ pub fn fail(text: &str) {
     eprintln!("{text}");
     #[cfg(windows)]
     win::fail(text);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::fail(text);
 }

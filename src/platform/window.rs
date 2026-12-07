@@ -65,6 +65,11 @@ struct App {
     menu_consumed: [bool; 5],
     /// where the next picture goes (a mark of FCOP_RECORD, F11)
     mark_shot: Option<String>,
+    /// the window system said the app may draw (Android: only then is there a surface)
+    resumed: bool,
+    /// the finger that is the mouse (touch screens: it moves the cursor and holds the left
+    /// button)
+    touch: Option<u64>,
 }
 
 struct Host {
@@ -95,6 +100,10 @@ pub fn hide_cursor(hidden: bool) {
     CURSOR_HIDDEN.store(hidden, Ordering::Relaxed);
 }
 
+/// The Android app (`android.rs`), set before the window opens.
+#[cfg(target_os = "android")]
+pub static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
+
 fn on_main() -> bool {
     *MAIN.get_or_init(|| std::thread::current().id()) == std::thread::current().id()
 }
@@ -109,6 +118,8 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
             winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut b, true);
             #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
             winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut b, true);
+            #[cfg(target_os = "android")]
+            winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(&mut b, ANDROID_APP.get().expect("no Android app").clone());
             Host {
                 event_loop: b.build().expect("cannot open the window system"),
                 app: App {
@@ -129,6 +140,8 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     pad_escape: false,
                     menu_consumed: [false; 5],
                     mark_shot: None,
+                    resumed: false,
+                    touch: None,
                 },
             }
         });
@@ -147,6 +160,12 @@ pub fn open(title: &str) {
         }
     });
     pump(Duration::ZERO);
+    // Android: the window comes only once the activity is resumed; the game draws (Glide opens)
+    // right after this, so wait for it
+    let start = std::time::Instant::now();
+    while cfg!(target_os = "android") && with_host(|h| h.app.window.is_none()) && start.elapsed() < Duration::from_secs(10) {
+        pump(Duration::from_millis(10));
+    }
 }
 
 /// Handle the window system's events, waiting up to `wait` for one.
@@ -664,6 +683,10 @@ impl App {
     }
 
     fn create(&mut self, el: &ActiveEventLoop) {
+        // Android has a surface to draw into only once the activity is resumed
+        if cfg!(target_os = "android") && !self.resumed {
+            return;
+        }
         let Some(title) = self.want.take() else { return };
         // FCOP_WINDOW=1920x1080: the window's starting size in pixels (tests); else the
         // resolution chosen in Preferences, else 1280x960
@@ -743,6 +766,7 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.resumed = true;
         self.create(el);
     }
 
@@ -750,8 +774,30 @@ impl ApplicationHandler for App {
         self.create(el);
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, wid: WindowId, e: WindowEvent) {
         match e {
+            // a touch screen: the first finger is the mouse with its left button held
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase;
+                let (device_id, position) = (t.device_id, t.location);
+                let button = |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+                match t.phase {
+                    TouchPhase::Started if self.touch.is_none() => {
+                        self.touch = Some(t.id);
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                        self.window_event(el, wid, button(ElementState::Pressed));
+                    }
+                    TouchPhase::Moved if self.touch == Some(t.id) => {
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled if self.touch == Some(t.id) => {
+                        self.touch = None;
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                        self.window_event(el, wid, button(ElementState::Released));
+                    }
+                    _ => {}
+                }
+            }
             WindowEvent::CloseRequested => self.push(Input::Close),
             WindowEvent::Focused(f) => {
                 self.focused = f;
@@ -868,7 +914,12 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if let PhysicalKey::Code(code) = event.physical_key {
+                // Android's Back key (no key code of its own) is Escape: the pause bar, a dialog's Cancel
+                let physical = match event.logical_key {
+                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) if cfg!(target_os = "android") => PhysicalKey::Code(KeyCode::Escape),
+                    _ => event.physical_key,
+                };
+                if let PhysicalKey::Code(code) = physical {
                     // Shift+F<n>: a debug cheat in a `--features cheats` build (the game does not see the key)
                     let f = FN.iter().position(|&k| k == code).map(|i| i as u8 + 1);
                     if let Some(k) = f.filter(|_| self.shift).and_then(super::cheats::by_key) {

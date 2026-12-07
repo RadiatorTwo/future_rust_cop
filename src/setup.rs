@@ -49,9 +49,22 @@ fn home() -> Option<PathBuf> {
     app_folder().or_else(|| std::env::current_exe().ok()?.parent().map(Path::to_path_buf))
 }
 
+/// The app's folder where the platform gives one (`set_app_folder`: Android's app storage).
+static APP_FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Where the player's files go when there is no program folder to put them beside (Android:
+/// the app's external storage, which a computer sees over USB).
+pub fn set_app_folder(dir: PathBuf) {
+    let _ = APP_FOLDER.set(dir);
+}
+
 /// In a macOS app (fcop.app/Contents/MacOS/fcop): ~/Library/Application Support/fcop. The
-/// app is one sealed bundle to share; the player's files cannot go into it.
+/// app is one sealed bundle to share; the player's files cannot go into it. On Android the
+/// folder `set_app_folder` gave.
 pub fn app_folder() -> Option<PathBuf> {
+    if let Some(dir) = APP_FOLDER.get() {
+        return Some(dir.clone());
+    }
     let exe = std::env::current_exe().ok()?;
     if !cfg!(target_os = "macos") || !exe.parent()?.ends_with("Contents/MacOS") {
         return None;

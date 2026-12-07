@@ -849,6 +849,23 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
   up and compiles as before (the fork made Windows need the launcher; the user kept ours).
 
+- Android (PLAN.md, "Android"; branch feat/android): `android/` is its own crate and workspace
+  (cdylib `libfcop_android.so`, NativeActivity without Java, `AndroidManifest.xml`, package
+  io.github.future_rust_cop.fcop); `tools/android-apk.sh` builds `target/fcop-<version>-android.apk`
+  (cargo-ndk, aapt2, aapt add -0, zipalign -P 16, ~/.android/debug.keystore; `ABIS=arm64-v8a`
+  for the phone only). SDK here: `C:/Program Files (x86)/Android/android-sdk` (NDK 28.2;
+  sdkmanager.bat fails on the spaces: call it by the short path C:\PROGRA~2\...). adb from Git
+  Bash: `MSYS_NO_PATHCONV=1`, `ANDROID_SERIAL=R5CW21NF38J` (the user's Galaxy S23 Ultra). Game
+  files and `fcop.env` (FCOP_ switches, a line each) in
+  /sdcard/Android/data/io.github.future_rust_cop.fcop/files (folders the app made itself: one
+  made by adb first is not readable); log in logcat (`adb logcat -s fcop:*`) and fcop.log there.
+  `src/android.rs`: android_main runs the game on its own thread (only it may take the
+  window's events; its 256 MB stack from RUST_MIN_STACK, set by the library's .init_array
+  entry in `android/src/lib.rs`), ends with ANativeActivity_finish (else Android restarts the
+  process). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
+  `noperspective` dropped: w is 1). Taps: `adb shell input tap x y` (screen 1544x720, START
+  at 1018,456), screenshots `adb exec-out screencap -p`.
+
 ## Releases
 
 `.github/workflows/build.yml`: on windows-latest, ubuntu-22.04 (older glibc, runs on newer

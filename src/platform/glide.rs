@@ -950,7 +950,11 @@ impl Glide {
             let ms = self.ms.map(|m| m.2);
             let kind = if let Some(n) = ms {
                 gl.bind_texture(glow::TEXTURE_2D_MULTISAMPLE, Some(tex));
+                // (OpenGL ES has only the immutable form; a new texture each time, so it fits)
+                #[cfg(not(target_os = "android"))]
                 gl.tex_image_2d_multisample(glow::TEXTURE_2D_MULTISAMPLE, n as i32, glow::RG32F as i32, w, h, true);
+                #[cfg(target_os = "android")]
+                gl.tex_storage_2d_multisample(glow::TEXTURE_2D_MULTISAMPLE, n as i32, glow::RG32F, w, h, true);
                 glow::TEXTURE_2D_MULTISAMPLE
             } else {
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -1715,6 +1719,7 @@ fn sst_win_open(c: &mut Cpu) -> u32 {
     if let Some(g) = &mut g {
         let (ww, wh) = super::display::render_size();
         let a = super::wide::set_aspect(Some(ww as f32 / wh.max(1) as f32));
+        log!("glide: drawn at {ww}x{wh}, aspect {a:.3}");
         super::window::with_gl(|gl| g.resize(&gl.gl, a, wh));
     }
     let ok = g.is_some();

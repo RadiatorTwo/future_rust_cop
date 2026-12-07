@@ -3,7 +3,9 @@
 //! something else rendered (the Glide scene); a video and the dialog overlay go on top.
 
 use glow::HasContext;
-use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, Version};
+#[cfg(not(target_os = "android"))]
+use glutin::context::GlProfile;
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
 use glutin::config::GlConfig;
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
@@ -13,8 +15,14 @@ use std::num::NonZeroU32;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
-/// GLSL for desktop OpenGL 3.3 core.
+/// GLSL for desktop OpenGL 3.3 core, on Android OpenGL ES 3.2 (types without a default
+/// precision given one; `noperspective` is taken out in `compile`: every vertex has w = 1, so
+/// it changes nothing).
+#[cfg(not(target_os = "android"))]
 pub const GLSL: &str = "#version 330 core\n";
+#[cfg(target_os = "android")]
+pub const GLSL: &str = "#version 320 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n\
+    precision highp sampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp sampler2DMS;\n";
 
 pub struct Gl {
     pub gl: glow::Context,
@@ -66,6 +74,15 @@ pub fn compile(gl: &glow::Context, vs: &str, fs: &str) -> glow::Program {
         let p = gl.create_program().expect("GL program");
         for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
             let s = gl.create_shader(kind).expect("GL shader");
+            let src = if cfg!(target_os = "android") { src.replace("noperspective ", "") } else { src.to_string() };
+            // FCOP_SHADER_DUMP=<folder>: every shader as compiled (to check them against GLSL ES)
+            if let Some(dir) = std::env::var_os("FCOP_SHADER_DUMP") {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                src.hash(&mut h);
+                let ext = if kind == glow::VERTEX_SHADER { "vert" } else { "frag" };
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{:016x}.{ext}", h.finish())), &src);
+            }
             gl.shader_source(s, &format!("{GLSL}{src}"));
             gl.compile_shader(s);
             if !gl.get_shader_compile_status(s) {
@@ -148,6 +165,9 @@ impl Gl {
     /// window (`fcop --splash`, a process of its own) has no game folder to read settings from.
     pub fn new(el: &ActiveEventLoop, attrs: WindowAttributes, vsync: bool) -> (Window, Gl) {
         let template = glutin::config::ConfigTemplateBuilder::new().with_alpha_size(8);
+        // EGL: a config for ES 3 contexts (else creating the context fails with EGL_BAD_CONFIG)
+        #[cfg(target_os = "android")]
+        let template = template.with_api(glutin::config::Api::GLES3);
         let (win, config) = glutin_winit::DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(el, template, |configs| configs.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).unwrap())
@@ -155,11 +175,14 @@ impl Gl {
         let win = win.expect("no window");
         let display = config.display();
         let handle = win.window_handle().ok().map(|h| h.as_raw());
+        #[cfg(not(target_os = "android"))]
         let attrs = ContextAttributesBuilder::new()
             .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
             .with_profile(GlProfile::Core)
             .build(handle);
-        let context = unsafe { display.create_context(&config, &attrs) }.expect("cannot create an OpenGL 3.3 context");
+        #[cfg(target_os = "android")]
+        let attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 2)))).build(handle);
+        let context = unsafe { display.create_context(&config, &attrs) }.expect("cannot create an OpenGL context (3.3, Android: ES 3.2)");
         let sattrs = win.build_surface_attributes(Default::default()).expect("surface attributes");
         let surface = unsafe { display.create_window_surface(&config, &sattrs) }.expect("cannot create the GL surface");
         let context = context.make_current(&surface).expect("cannot make the GL context current");
@@ -168,7 +191,32 @@ impl Gl {
             Ok(()) => super::log!("gl: V-Sync {}", if vsync { "on" } else { "off" }),
             Err(e) => super::log!("warn: V-Sync {}: {e}", if vsync { "on" } else { "off" }),
         }
-        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        #[allow(unused_mut)]
+        let mut gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        // FCOP_GL_DEBUG=1: the driver's own messages (errors, warnings) in the log, the first 200
+        if std::env::var_os("FCOP_GL_DEBUG").is_some() && gl.supports_debug() {
+            unsafe {
+                gl.enable(glow::DEBUG_OUTPUT);
+                gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS);
+                let left = std::sync::atomic::AtomicU32::new(200);
+                gl.debug_message_callback(move |_source, kind, id, severity, text| {
+                    if severity != glow::DEBUG_SEVERITY_NOTIFICATION && left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) > 0 {
+                        super::log!("gl debug: type {kind:#x} id {id} severity {severity:#x}: {text}");
+                    }
+                });
+            }
+        }
+        unsafe {
+            let ext = gl.supported_extensions();
+            let has = |e: &str| if ext.contains(e) { "yes" } else { "no" };
+            super::log!(
+                "gl: {} ({}), float targets {}, float blending {}",
+                gl.get_parameter_string(glow::RENDERER),
+                gl.get_parameter_string(glow::VERSION),
+                has("GL_EXT_color_buffer_float"),
+                has("GL_EXT_float_blend")
+            );
+        }
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
         let frame = texture(&gl, false);

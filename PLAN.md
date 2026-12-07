@@ -171,7 +171,28 @@ Next:
       `fcop --splash` (checked in the VM). Gamepads checked (Xbox controller,
       wireless dongle with CachyOS' xone-dkms). Network play between Linux and Windows works
       both ways (user, 2026-10-28)
-- [ ] Android
+- [ ] Android (in three stages; branch feat/android)
+  - [x] Stage 1, it runs (2026-12-07, Galaxy S23 Ultra, Adreno 740, OpenGL ES 3.2):
+        `android/` (cdylib `libfcop_android.so`, NativeActivity, no Java), `src/android.rs`
+        (logcat and fcop.log, `fcop.env` for FCOP_ switches, android_main's stack 256 MB
+        through RUST_MIN_STACK set when the library loads: the window's events may be taken
+        only on that thread, and a stack switch (stacker) made ART report a stack overflow
+        at JNI calls), `src/start.rs` (the start, shared with main.rs), the game files in
+        `Android/data/io.github.future_rust_cop.fcop/files/game_files` (pushed by adb or
+        copied over USB; a CD image there is unpacked as on the desktop). GLES 3.2 context
+        (`gl.rs`, shaders checked with glslangValidator: `FCOP_SHADER_DUMP=<folder>`),
+        `glTexStorage2DMultisample` for the depth attachment, `window::open` waits for the
+        window (Android gives it only once resumed), touch = left mouse button, Back = Escape.
+        `tools/android-apk.sh` builds the APK (cargo-ndk, aapt2, zipalign -P 16, debug key).
+        Compiling takes 1.7 s on the phone. Menu, intro videos and the first mission run.
+  - [ ] Open: the 3D picture is black (only soft edges) with the depth buffer and MSAA both
+        on, on Adreno; either alone is fine. Not depth precision (a larger FCOP_ZSLACK made
+        it worse), not the depth format (24-bit the same). No GL errors (`FCOP_GL_DEBUG=1`).
+  - [ ] Open: an error before the window (no game files) is only logged: show it.
+  - [ ] Stage 2: gamepad axes from Android's MotionEvents (gilrs has no Android backend),
+        pause/resume (the surface goes away in the background; a new activity in the same
+        process now ends the process), a file picker for the CD image.
+  - [ ] Stage 3: touch controls for missions, effects by GPU, vibration.
 - [ ] Texture quality (options in Preferences through `dialog/extend.rs`). The source has
       no more colour than Glide gets: mission files hold each 256x256 page as a `Cbmp`
       resource with `PX16` (16-bit PlayStation 1555 pixels), a 256-entry 16-bit palette
@@ -240,6 +261,11 @@ Next:
 - [ ] German version: check our rows in Preferences / pause bar with the longer German
       texts; save games and network play between German and US untested (network likely
       incompatible)
+- Languages (looked at 2026-12-07, nothing built, the user's choice): the "USA, Europe" CD
+  (same files as the US ISO) is English only, its EXE has only `Legal_e.bmp` and no language
+  switch. Each language was its own CD: the German one has its own EXE, febmp.bin, missions
+  (German voices in `snds`, same chunks) and loading pictures; the videos are the same.
+  A language choice would only pick between versions the player has.
 
 ### 2a. Modern graphics effects (Glide only, planned 2026-11-04)
 
