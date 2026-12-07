@@ -303,6 +303,11 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   game's key hook and pad capture write into ([0x498cf8], inverted as 0x4030f7 does), OK keeps
   its texts (`transform::dialog_ok`), parsed into the table when controls_save 0x417bc0 runs;
   the profile_apply hook shows a profile's 15th pair there.
+  The same hook (`transform::map_pan`, issue #80): the map 0x405cb0 pans with Turn and
+  Forward/Back, so with the Xbox profile (turning on the right stick) it took one axis from
+  each stick; while the player's map is open (robot data +0x310) Jink left/right (the left
+  stick's X, A/D) set the Turn bits too, and the right stick (`dinput::player_pad`, 25% dead
+  zone) sets Turn and Forward/Back in all four directions.
 - `menupad.rs`: menus by gamepad (issue #8). The main menu knows only the mouse: the window
   procedure passes WM_MOUSEMOVE to 0x40bb40 and buttons to 0x40bbe0, which test the items of
   the menu [0x511e44] (4 panels: items +0xc, count +0x10; item 0x2c bytes: x +8, y +0xc,
