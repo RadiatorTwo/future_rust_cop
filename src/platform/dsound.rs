@@ -334,9 +334,20 @@ fn mixer() -> MutexGuard<'static, Mixer> {
     m
 }
 
+/// All sound stops where it is (Android: the app in the background, `window::pump`): silence,
+/// and no play cursor moves.
+static HALTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn halt(on: bool) {
+    HALTED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Mixer {
     fn mix(&mut self, out: &mut [[f32; 2]]) {
         out.fill([0.0; 2]);
+        if HALTED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let rate = self.out_rate;
         for v in self.voices.values_mut() {
             v.mix(out, rate);

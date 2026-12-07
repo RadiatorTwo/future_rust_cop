@@ -36,7 +36,11 @@ const LAYOUTS: [(u64, u64); 3] = [(2048, 0), (2352, 16), (2352, 24)];
 impl Iso {
     /// Open a CD image; None when the file is none.
     pub fn open(path: &Path) -> Option<Iso> {
-        let file = File::open(path).ok()?;
+        Self::from_file(File::open(path).ok()?)
+    }
+
+    /// A CD image already open (Android: the file the system's picker gave).
+    pub fn from_file(file: File) -> Option<Iso> {
         for (sector_size, data_at) in LAYOUTS {
             let mut iso = Iso {
                 copied: 0,

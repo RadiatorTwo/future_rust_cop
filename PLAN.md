@@ -171,7 +171,85 @@ Next:
       `fcop --splash` (checked in the VM). Gamepads checked (Xbox controller,
       wireless dongle with CachyOS' xone-dkms). Network play between Linux and Windows works
       both ways (user, 2026-10-28)
-- [ ] Android
+- [ ] Android (in three stages; branch feat/android)
+  - [x] Stage 1, it runs (2026-12-07, Galaxy S23 Ultra, Adreno 740, OpenGL ES 3.2):
+        `android/` (cdylib `libfcop_android.so`, NativeActivity, no Java then), `src/android.rs`
+        (logcat and fcop.log, `fcop.env` for FCOP_ switches, android_main's stack 256 MB
+        through RUST_MIN_STACK set when the library loads: the window's events may be taken
+        only on that thread, and a stack switch (stacker) made ART report a stack overflow
+        at JNI calls), `src/start.rs` (the start, shared with main.rs), the game files in
+        `Android/data/io.github.future_rust_cop.fcop/files/game_files` (pushed by adb or
+        copied over USB; a CD image there is unpacked as on the desktop). GLES 3.2 context
+        (`gl.rs`, shaders checked with glslangValidator: `FCOP_SHADER_DUMP=<folder>`),
+        `glTexStorage2DMultisample` for the depth attachment, `window::open` waits for the
+        window (Android gives it only once resumed), touch = left mouse button, Back = Escape.
+        `tools/android-apk.sh` builds the APK (cargo-ndk, aapt2, zipalign -P 16, debug key).
+        Compiling takes 1.7 s on the phone. Menu, intro videos and the first mission run.
+  - [x] The 3D picture black (or without models) with the depth buffer and MSAA both on, on
+        Adreno; with AO a GPU fault (2026-12-07). The depth attachment beside the picture:
+        with MSAA Adreno takes none of more than 4 bytes a sample there (RG32F, RGBA16F,
+        RGBA32F broke it; R32F and RG16F did not; the RGBA16F picture with HDR is fine). On
+        OpenGL ES it is RGBA8 now: 8 / z as 24 bits in RGB, the mask in A, blended apart
+        (`glide::GDEPTH_PACKED`, read by `ao::COMMON`'s G()). Checked on the phone: depth
+        buffer, AO, lights, HDR with MSAA 4x, the depth (`FCOP_GBUFFER=depth`) smooth.
+  - [x] Other phones (2026-12-07, without devices to test): the Depth Buffer is off by default
+        on Android (all effects off then); a driver refusing something turns only that off
+        (logged once): an effect's shaders (`gl::optional`, `glide::effect`), the RGBA16F
+        target (no HDR), the multisampled one (no MSAA), the depth attachment (no depth
+        effects). README asks for issues with fcop.log (it names the GPU).
+  - [x] An error before the window (no game files...) is shown (2026-12-07): the start
+        window's error screen (`splash.rs`, as Linux draws it) in the app's own process, its
+        only event loop then; Close (tap) or Back ends the app. Checked on the phone.
+  - [ ] Stage 2:
+    - [x] Gamepads (2026-12-07): gilrs has no Android backend and winit made a stick's motion
+          events touches. Our winit (`vendor/winit`, only in android/Cargo.toml's
+          `[patch.crates-io]`, PATCH-NOTES.md) offers each input event to a hook first;
+          `platform/android_pad.rs` takes pads' events (sticks X/Y, Z/RZ, triggers, hat, button
+          keys; Back stays the phone's) and `dinput::hid_pads` lists them as it lists the
+          DualSense over HID. Checked with `adb shell input joystick motionevent` / `input
+          gamepad keyevent`: menu navigation, walking forward, the gun. Not with a real pad
+          (none here). Open: unplugged pads stay listed (Android says nothing without Java),
+          names are "Gamepad n", Sony pads not known as such.
+    - [x] Pause/resume (2026-12-07): in the background (winit's `suspended`) the EGL surface
+          goes (`Gl::suspend`, the context and its textures stay), the game waits in
+          `window::pump` (`background`), sound halts where it is (`dsound::halt`: silence, no
+          play cursor moves) and the guest clocks stand still (`kernel32::set_guest_us`). Back
+          (`resumed`): a new surface on the new window (`Gl::resume`), the last picture shown.
+          Checked on the phone: in the menu (twice) and in the first mission (it goes on where
+          it was). A new activity in the same process still ends the process (Android starts
+          the app afresh).
+    - [x] A file picker for the CD image (2026-12-07): one Java class after all
+          (`android/java/.../FcopActivity.java`, extends NativeActivity: the picker's result
+          comes only to onActivityResult; built by javac and d8 in `tools/android-apk.sh`).
+          The error screen without game files has "Choose CD Image..." (`splash::choose_image`,
+          on the game's event loop through `window::pump_with`: one event loop a process);
+          the picker's file descriptor goes to `setup::from_picked` (`Iso::from_file`, no copy
+          of the image) in a thread, then the game starts. JNI (`jni` 0.22) in `android.rs`:
+          `pickImage`, the static `picked`, `end` (finish; ANativeActivity_finish got a JNI
+          reference instead of the ANativeActivity). Checked on the phone with the US image
+          from Downloads: extracted in under 3 s, the intro plays; cancelling shows the error
+          again, Close ends the app. A file in a cloud (no seekable descriptor) gets an error
+          asking to copy it onto the phone (not tried).
+  - [ ] Stage 3: touch controls for missions, effects by GPU, vibration.
+    - [x] Touch controls (2026-12-07, `platform/touchpad.rs`): while a mission is played and no
+          dialog is open, fingers are a gamepad: a floating stick on the left, a drag on the
+          right as the right stick, buttons Fire, Heavy, Special, Jump, Target, Action and a top
+          row Pause, Map, View, Morph (the bottom right corner stays free for the HUD's weapon
+          picture). Merged into player 1's pad in `dinput::update` (or a pad "Touch" of its
+          own), so gamepad.txt's bindings apply. Drawn by `Gl::draw_touch` from a picture at
+          half the window's size, made again only on a change; a real pad's input hides it.
+          REG_DWORD `TouchControls` (default on on Android), `FCOP_TOUCH=0/1`. Checked on the
+          phone: walking, firing.
+    - [ ] Vibration: the touch pad's motors go to the phone's vibrator (`touchpad::rumble`,
+          `FcopActivity.vibrate`, VIBRATE permission). Built, not felt yet.
+    - [ ] Effects by GPU (defaults by what the GPU is).
+    - [x] Frame rate on Adreno (2026-12-07): ~33 fps standing in the first mission even
+          with no effects (14 in fights, the user). simpleperf (the app is `profileable`;
+          `CARGO_PROFILE_RELEASE_STRIP=false` keeps the symbols) showed the game thread
+          waiting for the GPU 40% of its time in `Glide::flush`: glBufferSubData into the
+          vertex buffer the GPU still drew from. On Android each batch gets new storage
+          (glBufferData): 121 fps unlimited (the display's 120 Hz). Left: allocating that
+          storage is ~14% of the thread (a ring of buffers would save it); fights not measured.
 - [ ] Texture quality (options in Preferences through `dialog/extend.rs`). The source has
       no more colour than Glide gets: mission files hold each 256x256 page as a `Cbmp`
       resource with `PX16` (16-bit PlayStation 1555 pixels), a 256-entry 16-bit palette
@@ -240,6 +318,11 @@ Next:
 - [ ] German version: check our rows in Preferences / pause bar with the longer German
       texts; save games and network play between German and US untested (network likely
       incompatible)
+- Languages (looked at 2026-12-07, nothing built, the user's choice): the "USA, Europe" CD
+  (same files as the US ISO) is English only, its EXE has only `Legal_e.bmp` and no language
+  switch. Each language was its own CD: the German one has its own EXE, febmp.bin, missions
+  (German voices in `snds`, same chunks) and loading pictures; the videos are the same.
+  A language choice would only pick between versions the player has.
 
 ### 2a. Modern graphics effects (Glide only, planned 2026-11-04)
 

@@ -180,25 +180,39 @@ mod win {
     }
 }
 
+/// Linux and macOS: a second process (`fcop --splash`), as winit allows one event loop a
+/// process. Android: only the error, in the app's own process (the game never opens its window
+/// then).
 #[cfg(unix)]
 mod unix {
     use crate::platform::dialog::draw::{glyph, text_width};
     use crate::platform::gl::Gl;
+    #[cfg(not(target_os = "android"))]
     use std::io::Write;
+    #[cfg(not(target_os = "android"))]
     use std::process::{ChildStdin, Command, Stdio};
+    #[cfg(not(target_os = "android"))]
     use std::sync::Mutex;
+    #[cfg(not(target_os = "android"))]
     use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(not(target_os = "android"))]
     use std::thread::JoinHandle;
     use winit::application::ApplicationHandler;
-    use winit::event::{ElementState, MouseButton, WindowEvent};
-    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+    use winit::event_loop::ActiveEventLoop;
+    #[cfg(not(target_os = "android"))]
+    use winit::event_loop::EventLoop;
     use winit::window::{Window, WindowId};
 
+    #[cfg(not(target_os = "android"))]
     /// we close it (the game starts, or the player read an error): not the player quitting
     static OURS: AtomicBool = AtomicBool::new(false);
+    #[cfg(not(target_os = "android"))]
     static PIPE: Mutex<Option<ChildStdin>> = Mutex::new(None);
+    #[cfg(not(target_os = "android"))]
     static WAITER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
+    #[cfg(not(target_os = "android"))]
     pub fn show() {
         let mut w = WAITER.lock().unwrap();
         if w.is_some() || std::env::var_os("FCOP_BATCH").is_some() {
@@ -220,6 +234,7 @@ mod unix {
         }));
     }
 
+    #[cfg(not(target_os = "android"))]
     /// One line to the window: its kind (s status, f failure), then the text with its line
     /// breaks as U+001F.
     fn send(kind: char, text: &str) {
@@ -228,16 +243,19 @@ mod unix {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn status(text: &str) {
         send('s', text);
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn close() {
         OURS.store(true, Ordering::Release);
         // the end of its input closes it
         PIPE.lock().unwrap().take();
     }
 
+    #[cfg(not(target_os = "android"))]
     /// Show an error with Open Folder and Close buttons and wait until the player closes it.
     pub fn fail(text: &str) {
         show();
@@ -261,21 +279,31 @@ mod unix {
     /// a button under the mouse
     const HOT: u32 = 0x1e_3c96;
     const CLOSE: &str = "Close";
+    #[cfg(not(target_os = "android"))]
     const OPEN: &str = "Open Folder";
+    #[cfg(target_os = "android")]
+    const CHOOSE: &str = "Choose CD Image...";
 
-    /// The error's buttons at the bottom right, each as wide as its label and some room.
-    fn buttons() -> [([i32; 4], &'static str); 2] {
+    /// The error's buttons at the bottom right, each as wide as its label and some room: Close
+    /// and `extra` left of it (Open Folder; Android: Choose CD Image, no file manager to open).
+    fn buttons(extra: Option<&'static str>) -> Vec<([i32; 4], &'static str)> {
         let (y0, y1, gap) = (H - 32, H - 10, 8);
         let close = (text_width(CLOSE) + 28).max(64);
-        let open = text_width(OPEN) + 28;
         let x1 = W - 10;
-        [([x1 - close - gap - open, y0, x1 - close - gap, y1], OPEN), ([x1 - close, y0, x1, y1], CLOSE)]
+        let mut b = vec![([x1 - close, y0, x1, y1], CLOSE)];
+        if let Some(label) = extra {
+            let w = text_width(label) + 28;
+            b.insert(0, ([x1 - close - gap - w, y0, x1 - close - gap, y1], label));
+        }
+        b
     }
 
     fn inside([x0, y0, x1, y1]: [i32; 4], (x, y): (i32, i32)) -> bool {
         (x0..x1).contains(&x) && (y0..y1).contains(&y)
     }
 
+    /// (Android: none, its window only shows the error it was made with)
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     enum Msg {
         Status(String),
         Fail(String),
@@ -285,10 +313,13 @@ mod unix {
     struct App {
         text: String,
         failed: bool,
+        /// the button beside Close
+        extra: Option<&'static str>,
         cursor: (f64, f64),
         window: Option<(Window, Gl)>,
     }
 
+    #[cfg(not(target_os = "android"))]
     /// `fcop --splash`: the window, until its input ends or the player closes it.
     pub fn child() {
         #[allow(unused_mut)]
@@ -306,10 +337,11 @@ mod unix {
             }
             let _ = proxy.send_event(Msg::End);
         });
-        let mut app = App { text: "Starting...".into(), failed: false, cursor: (0.0, 0.0), window: None };
+        let mut app = App { text: "Starting...".into(), failed: false, extra: Some(OPEN), cursor: (0.0, 0.0), window: None };
         let _ = el.run_app(&mut app);
     }
 
+    #[cfg(not(target_os = "android"))]
     /// The game files' folder in Finder (Linux: the file manager). This process is the same
     /// program in the same folder, so `setup::root` is the folder the error names.
     fn open_folder() {
@@ -371,7 +403,7 @@ mod unix {
             let Some((win, gl)) = &mut self.window else { return };
             let mut px = vec![BACK; (W * H) as usize];
             text(&mut px, 10, 10, "Future Cop: L.A.P.D.", TITLE);
-            let bottom = if self.failed { buttons()[0].0[1] - 6 } else { H - 10 };
+            let bottom = if self.failed { buttons(self.extra)[0].0[1] - 6 } else { H - 10 };
             for (i, line) in wrap(&self.text, W - 20).iter().enumerate() {
                 let y = 30 + 11 * i as i32;
                 if y + 8 > bottom {
@@ -380,7 +412,7 @@ mod unix {
                 text(&mut px, 10, y, line, TEXT);
             }
             if self.failed {
-                for (rect, label) in buttons() {
+                for (rect, label) in buttons(self.extra) {
                     let [x0, y0, x1, y1] = rect;
                     let face = if inside(rect, mouse) { HOT } else { FACE };
                     for y in y0..y1 {
@@ -397,6 +429,69 @@ mod unix {
             gl.draw(size.width, size.height, false, false);
         }
 
+        /// The button under the cursor (a click or tap there).
+        fn click(&self) -> Option<&'static str> {
+            let mouse = self.at();
+            buttons(self.extra).into_iter().find(|&(r, _)| inside(r, mouse)).map(|(_, label)| label)
+        }
+
+        /// The window, when there is none (Android: at every resume).
+        fn open(&mut self, el: &ActiveEventLoop) {
+            if self.window.is_some() {
+                return;
+            }
+            let attrs = crate::icon::with_icon(Window::default_attributes())
+                .with_title("Future Cop: L.A.P.D.")
+                .with_inner_size(winit::dpi::LogicalSize::new(2 * W, 2 * H))
+                .with_resizable(false);
+            self.window = Some(Gl::new(el, attrs, true));
+        }
+
+        fn redraw(&self) {
+            if let Some((win, _)) = &self.window {
+                win.request_redraw();
+            }
+        }
+
+        /// A window event; the button clicked, CLOSE also for the window closed or Back.
+        fn act(&mut self, e: WindowEvent) -> Option<&'static str> {
+            match e {
+                WindowEvent::CloseRequested => return Some(CLOSE),
+                WindowEvent::Resized(s) => {
+                    if let Some((_, gl)) = &self.window {
+                        gl.resize(s.width, s.height);
+                    }
+                    self.draw();
+                }
+                WindowEvent::RedrawRequested => self.draw(),
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.cursor = (position.x, position.y);
+                    // (the button under the mouse lights up)
+                    if self.failed {
+                        self.redraw();
+                    }
+                }
+                WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.failed => return self.click(),
+                // (Android: a finger lifted is the click)
+                WindowEvent::Touch(t) if self.failed => {
+                    self.cursor = (t.location.x, t.location.y);
+                    if t.phase == TouchPhase::Ended {
+                        return self.click();
+                    }
+                }
+                // (Android's Back)
+                WindowEvent::KeyboardInput { event, .. }
+                    if self.failed
+                        && event.state == ElementState::Released
+                        && matches!(event.logical_key, winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack | winit::keyboard::NamedKey::Escape)) =>
+                {
+                    return Some(CLOSE);
+                }
+                _ => {}
+            }
+            None
+        }
+
         /// The cursor in picture pixels.
         fn at(&self) -> (i32, i32) {
             let Some((win, _)) = &self.window else { return (-1, -1) };
@@ -406,16 +501,10 @@ mod unix {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     impl ApplicationHandler<Msg> for App {
         fn resumed(&mut self, el: &ActiveEventLoop) {
-            if self.window.is_some() {
-                return;
-            }
-            let attrs = crate::icon::with_icon(Window::default_attributes())
-                .with_title("Future Cop: L.A.P.D.")
-                .with_inner_size(winit::dpi::LogicalSize::new(2 * W, 2 * H))
-                .with_resizable(false);
-            self.window = Some(Gl::new(el, attrs, true));
+            self.open(el);
         }
 
         fn user_event(&mut self, el: &ActiveEventLoop, m: Msg) {
@@ -429,62 +518,138 @@ mod unix {
                 Msg::End if self.failed => return,
                 Msg::End => return el.exit(),
             }
-            if let Some((win, _)) = &self.window {
-                win.request_redraw();
-            }
+            self.redraw();
         }
 
         fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
-            match e {
-                WindowEvent::CloseRequested => el.exit(),
-                WindowEvent::Resized(s) => {
-                    if let Some((_, gl)) = &self.window {
-                        gl.resize(s.width, s.height);
-                    }
-                    self.draw();
+            match self.act(e) {
+                Some(CLOSE) => el.exit(),
+                Some(_) => open_folder(),
+                None => {}
+            }
+        }
+    }
+
+    /// Android: the error screen on the game's event loop (`window::pump_with`), until Close or
+    /// Back; with `choose` also the system's file picker for a CD image, taken in a thread
+    /// (`work`, its progress by `status`) while the screen shows it. Returns what `work` gave.
+    #[cfg(target_os = "android")]
+    pub fn screen<T: Send + 'static>(text: &str, choose: bool, work: fn(std::fs::File) -> Result<T, String>) -> Option<T> {
+        struct Screen {
+            app: App,
+            resumed: bool,
+            clicked: Option<&'static str>,
+        }
+        impl ApplicationHandler for Screen {
+            fn resumed(&mut self, el: &ActiveEventLoop) {
+                self.resumed = true;
+                self.app.open(el);
+                // (back from the picker: no event asks for a picture)
+                self.app.draw();
+            }
+            fn suspended(&mut self, _: &ActiveEventLoop) {
+                self.resumed = false;
+                self.app.window = None;
+            }
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+                if let Some(b) = self.app.act(e) {
+                    self.clicked = Some(b);
                 }
-                WindowEvent::RedrawRequested => self.draw(),
-                WindowEvent::CursorMoved { position, .. } => {
-                    self.cursor = (position.x, position.y);
-                    // (the button under the mouse lights up)
-                    if let Some((win, _)) = &self.window
-                        && self.failed
-                    {
-                        win.request_redraw();
-                    }
-                }
-                WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if self.failed => {
-                    let mouse = self.at();
-                    match buttons().into_iter().find(|&(r, _)| inside(r, mouse)) {
-                        Some((_, CLOSE)) => el.exit(),
-                        Some(_) => open_folder(),
-                        None => {}
-                    }
+            }
+        }
+        let error = text.to_string();
+        let app = App { text: error.clone(), failed: true, extra: choose.then_some(CHOOSE), cursor: (-1.0, -1.0), window: None };
+        let mut s = Screen { app, resumed: false, clicked: None };
+        let mut picking = false;
+        let mut job: Option<std::thread::JoinHandle<Result<T, String>>> = None;
+        let wait = std::time::Duration::from_millis(100);
+        let done = loop {
+            if !crate::platform::window::pump_with(&mut s, wait) {
+                break None;
+            }
+            match s.clicked.take() {
+                Some(CLOSE) => break None,
+                Some(CHOOSE) if crate::android::pick_image() => {
+                    picking = true;
+                    s.app.failed = false;
+                    s.app.text = "Choose the image of your Future Cop: L.A.P.D. CD (.iso or .bin)...".into();
+                    s.app.redraw();
                 }
                 _ => {}
             }
-        }
+            if picking {
+                match crate::android::picked() {
+                    None => {}
+                    Some(None) => {
+                        picking = false;
+                        s.app.failed = true;
+                        s.app.text = error.clone();
+                        s.app.redraw();
+                    }
+                    Some(Some(file)) => {
+                        picking = false;
+                        set_status("Reading the CD image...");
+                        job = Some(std::thread::spawn(move || work(file)));
+                    }
+                }
+            }
+            if let Some(j) = &job {
+                let now = STATUS.lock().unwrap().clone();
+                if now != s.app.text {
+                    s.app.text = now;
+                    s.app.redraw();
+                }
+                if j.is_finished() {
+                    match job.take().unwrap().join() {
+                        Ok(Ok(v)) => break Some(v),
+                        Ok(Err(e)) => s.app.text = e,
+                        Err(_) => s.app.text = "Reading the CD image failed.".into(),
+                    }
+                    s.app.failed = true;
+                    s.app.redraw();
+                }
+            }
+        };
+        // the game's window comes next, on the same loop: it must know the activity is resumed
+        crate::platform::window::set_resumed(s.resumed);
+        done
+    }
+
+    /// Android: what the screen shows while it works (`status`).
+    #[cfg(target_os = "android")]
+    static STATUS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    #[cfg(target_os = "android")]
+    pub fn set_status(text: &str) {
+        *STATUS.lock().unwrap() = text.to_string();
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn fail(text: &str) {
+        screen(text, false, |_| Ok(()));
     }
 }
 
 /// `fcop --splash`: the start window's own process (Linux).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub use unix::child;
 
 /// Open the window (does nothing when it is open, or with FCOP_BATCH).
 pub fn show() {
     #[cfg(windows)]
     win::show();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::show();
 }
 
 /// What happens now.
 pub fn status(text: &str) {
     eprintln!("{text}");
+    #[cfg(target_os = "android")]
+    unix::set_status(text);
     #[cfg(windows)]
     win::status(text);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::status(text);
 }
 
@@ -492,7 +657,7 @@ pub fn status(text: &str) {
 pub fn close() {
     #[cfg(windows)]
     win::close();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     unix::close();
 }
 
@@ -503,4 +668,12 @@ pub fn fail(text: &str) {
     win::fail(text);
     #[cfg(unix)]
     unix::fail(text);
+}
+
+/// Android: the error, with a button for the system's file picker; a CD image chosen goes to
+/// `work` (in a thread, its progress shown). None when the player closed it.
+#[cfg(target_os = "android")]
+pub fn choose_image<T: Send + 'static>(text: &str, work: fn(std::fs::File) -> Result<T, String>) -> Option<T> {
+    eprintln!("{text}");
+    unix::screen(text, true, work)
 }

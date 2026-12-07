@@ -1,0 +1,31 @@
+[package]
+name = "fcop-android"
+version = "0.17.0"
+edition = "2024"
+description = "fcop as an Android app (NativeActivity): tools/android-apk.sh builds the APK"
+license = "MIT"
+
+# its own workspace: built only for Android targets (cargo ndk)
+[workspace]
+
+[lib]
+name = "fcop_android"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+fcop = { path = ".." }
+winit = { version = "0.30", features = ["android-native-activity"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+strip = true
+
+# winit with an input hook for gamepads (vendor/winit/PATCH-NOTES.md)
+[patch.crates-io]
+winit = { path = "../vendor/winit" }

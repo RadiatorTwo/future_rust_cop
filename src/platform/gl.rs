@@ -3,7 +3,9 @@
 //! something else rendered (the Glide scene); a video and the dialog overlay go on top.
 
 use glow::HasContext;
-use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext, Version};
+#[cfg(not(target_os = "android"))]
+use glutin::context::GlProfile;
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, PossiblyCurrentGlContext, Version};
 use glutin::config::GlConfig;
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
@@ -13,13 +15,22 @@ use std::num::NonZeroU32;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
-/// GLSL for desktop OpenGL 3.3 core.
+/// GLSL for desktop OpenGL 3.3 core, on Android OpenGL ES 3.2 (types without a default
+/// precision given one; `noperspective` is taken out in `compile`: every vertex has w = 1, so
+/// it changes nothing).
+#[cfg(not(target_os = "android"))]
 pub const GLSL: &str = "#version 330 core\n";
+#[cfg(target_os = "android")]
+pub const GLSL: &str = "#version 320 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n\
+    precision highp sampler2DArray;\nprecision highp sampler2DShadow;\nprecision highp sampler2DMS;\n";
 
 pub struct Gl {
     pub gl: glow::Context,
-    surface: Surface<WindowSurface>,
+    /// None while Android has taken the window away (the app in the background: `suspend`)
+    surface: Option<Surface<WindowSurface>>,
     context: PossiblyCurrentContext,
+    /// for a new surface at `resume`
+    config: glutin::config::Config,
     blit: glow::Program,
     vao: glow::VertexArray,
     frame: glow::Texture,
@@ -35,6 +46,8 @@ pub struct Gl {
     raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
     stats: Option<glow::Texture>,
+    /// the touch controls' picture (`touchpad.rs`), made at their first picture
+    touch: Option<glow::Texture>,
     video: glow::Texture,
     /// where the video is shown: x, y, width, height as parts of the 4:3 picture
     video_size: Option<(u32, u32)>,
@@ -61,21 +74,56 @@ pub fn delete_program(gl: &glow::Context, p: glow::Program) {
     unsafe { gl.delete_program(p) };
 }
 
+thread_local! {
+    /// Inside `optional`: whether a shader failed there (`compile` then does not panic).
+    static SOFT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes something whose shaders a device's driver may refuse (an effect): None when one of
+/// them was not compiled or linked (logged), and the game goes on without it.
+pub fn optional<T>(make: impl FnOnce() -> T) -> Option<T> {
+    let outer = SOFT.replace(Some(false));
+    let made = make();
+    let failed = SOFT.replace(outer) == Some(true);
+    (!failed).then_some(made)
+}
+
+/// A shader not taken: a panic, or inside `optional` logged and noted.
+fn refused(what: &str, log: String) {
+    match SOFT.get() {
+        Some(_) => {
+            super::log!("warn: {what} not taken by the driver: {log}");
+            SOFT.set(Some(true));
+        }
+        None => panic!("{what}: {log}"),
+    }
+}
+
 pub fn compile(gl: &glow::Context, vs: &str, fs: &str) -> glow::Program {
     unsafe {
         let p = gl.create_program().expect("GL program");
         for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
             let s = gl.create_shader(kind).expect("GL shader");
+            let src = if cfg!(target_os = "android") { src.replace("noperspective ", "") } else { src.to_string() };
+            // FCOP_SHADER_DUMP=<folder>: every shader as compiled (to check them against GLSL ES)
+            if let Some(dir) = std::env::var_os("FCOP_SHADER_DUMP") {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                src.hash(&mut h);
+                let ext = if kind == glow::VERTEX_SHADER { "vert" } else { "frag" };
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{:016x}.{ext}", h.finish())), &src);
+            }
             gl.shader_source(s, &format!("{GLSL}{src}"));
             gl.compile_shader(s);
             if !gl.get_shader_compile_status(s) {
-                panic!("shader: {}", gl.get_shader_info_log(s));
+                refused("shader", gl.get_shader_info_log(s));
+                return p;
             }
             gl.attach_shader(p, s);
         }
         gl.link_program(p);
         if !gl.get_program_link_status(p) {
-            panic!("shader program: {}", gl.get_program_info_log(p));
+            refused("shader program", gl.get_program_info_log(p));
         }
         p
     }
@@ -148,6 +196,9 @@ impl Gl {
     /// window (`fcop --splash`, a process of its own) has no game folder to read settings from.
     pub fn new(el: &ActiveEventLoop, attrs: WindowAttributes, vsync: bool) -> (Window, Gl) {
         let template = glutin::config::ConfigTemplateBuilder::new().with_alpha_size(8);
+        // EGL: a config for ES 3 contexts (else creating the context fails with EGL_BAD_CONFIG)
+        #[cfg(target_os = "android")]
+        let template = template.with_api(glutin::config::Api::GLES3);
         let (win, config) = glutin_winit::DisplayBuilder::new()
             .with_window_attributes(Some(attrs))
             .build(el, template, |configs| configs.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).unwrap())
@@ -155,11 +206,14 @@ impl Gl {
         let win = win.expect("no window");
         let display = config.display();
         let handle = win.window_handle().ok().map(|h| h.as_raw());
+        #[cfg(not(target_os = "android"))]
         let attrs = ContextAttributesBuilder::new()
             .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
             .with_profile(GlProfile::Core)
             .build(handle);
-        let context = unsafe { display.create_context(&config, &attrs) }.expect("cannot create an OpenGL 3.3 context");
+        #[cfg(target_os = "android")]
+        let attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 2)))).build(handle);
+        let context = unsafe { display.create_context(&config, &attrs) }.expect("cannot create an OpenGL context (3.3, Android: ES 3.2)");
         let sattrs = win.build_surface_attributes(Default::default()).expect("surface attributes");
         let surface = unsafe { display.create_window_surface(&config, &sattrs) }.expect("cannot create the GL surface");
         let context = context.make_current(&surface).expect("cannot make the GL context current");
@@ -168,14 +222,39 @@ impl Gl {
             Ok(()) => super::log!("gl: V-Sync {}", if vsync { "on" } else { "off" }),
             Err(e) => super::log!("warn: V-Sync {}: {e}", if vsync { "on" } else { "off" }),
         }
-        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        #[allow(unused_mut)]
+        let mut gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        // FCOP_GL_DEBUG=1: the driver's own messages (errors, warnings) in the log, the first 200
+        if std::env::var_os("FCOP_GL_DEBUG").is_some() && gl.supports_debug() {
+            unsafe {
+                gl.enable(glow::DEBUG_OUTPUT);
+                gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS);
+                let left = std::sync::atomic::AtomicU32::new(200);
+                gl.debug_message_callback(move |_source, kind, id, severity, text| {
+                    if severity != glow::DEBUG_SEVERITY_NOTIFICATION && left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) > 0 {
+                        super::log!("gl debug: type {kind:#x} id {id} severity {severity:#x}: {text}");
+                    }
+                });
+            }
+        }
+        unsafe {
+            let ext = gl.supported_extensions();
+            let has = |e: &str| if ext.contains(e) { "yes" } else { "no" };
+            super::log!(
+                "gl: {} ({}), float targets {}, float blending {}",
+                gl.get_parameter_string(glow::RENDERER),
+                gl.get_parameter_string(glow::VERSION),
+                has("GL_EXT_color_buffer_float"),
+                has("GL_EXT_float_blend")
+            );
+        }
         let blit = compile(&gl, BLIT_VS, BLIT_FS);
         let vao = unsafe { gl.create_vertex_array() }.expect("GL vertex array");
         let frame = texture(&gl, false);
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -271,21 +350,55 @@ impl Gl {
     /// V-Sync: the swap waits for the screen's next refresh.
     pub fn set_vsync(&mut self, on: bool) {
         self.vsync = on;
-        if let Err(e) = self.surface.set_swap_interval(&self.context, swap_interval(on)) {
+        let Some(surface) = &self.surface else { return };
+        if let Err(e) = surface.set_swap_interval(&self.context, swap_interval(on)) {
             super::log!("warn: V-Sync {}: {e}", if on { "on" } else { "off" });
         }
     }
 
     pub fn resize(&self, w: u32, h: u32) {
-        if let (Some(w), Some(h)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
-            self.surface.resize(&self.context, w, h);
+        if let (Some(s), Some(w), Some(h)) = (&self.surface, NonZeroU32::new(w), NonZeroU32::new(h)) {
+            s.resize(&self.context, w, h);
         }
+    }
+
+    /// Android took the window's surface away (the app went into the background): the EGL
+    /// surface goes too. The context and everything in it stay; nothing is drawn until `resume`.
+    pub fn suspend(&mut self) {
+        if self.surface.is_some() {
+            let _ = self.context.make_not_current_in_place();
+            self.surface = None;
+        }
+    }
+
+    /// A new surface on the window's new one (Android, back from the background).
+    pub fn resume(&mut self, win: &Window) {
+        if self.surface.is_some() {
+            return;
+        }
+        let made = win.build_surface_attributes(Default::default()).ok().and_then(|a| {
+            let s = unsafe { self.config.display().create_window_surface(&self.config, &a) }.map_err(|e| super::log!("warn: GL surface: {e}")).ok()?;
+            self.context.make_current(&s).map_err(|e| super::log!("warn: GL surface current: {e}")).ok()?;
+            Some(s)
+        });
+        let Some(s) = made else { return };
+        let _ = s.set_swap_interval(&self.context, swap_interval(self.vsync));
+        self.surface = Some(s);
+        let size = win.inner_size();
+        self.resize(size.width, size.height);
+    }
+
+    /// There is a surface to draw into.
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
     }
 
     /// Draw the shown picture and the overlay into the window (w x h), letterboxed; with `shot`,
     /// read back the picture's area as 0RGB pixels; with `stats`, the frame rate display on top
     /// (passed in, as `new`'s V-Sync: the start window has no settings).
     pub fn draw(&mut self, w: u32, h: u32, shot: bool, stats: bool) -> Option<(Vec<u32>, u32, u32)> {
+        // (Android, in the background: nothing to draw into)
+        self.surface.as_ref()?;
         let stats = stats.then(super::stats::pixels);
         let gl = &self.gl;
         let (tex, fw, fh, words, gamma) = self.shown;
@@ -386,10 +499,17 @@ impl Gl {
                 .collect();
             (px, rw as u32, rh as u32)
         });
+        if super::touchpad::shown() {
+            self.draw_touch(w, h);
+        } else {
+            super::touchpad::not_shown();
+        }
         if let Some(new) = stats {
             self.draw_stats(new, w, h);
         }
-        let _ = self.surface.swap_buffers(&self.context);
+        if let Some(s) = &self.surface {
+            let _ = s.swap_buffers(&self.context);
+        }
         // 2D frames (menus, videos) with V-Sync: wait for the swap. The driver may queue several
         // swaps ahead of the screen, and the menu's highlight then followed the mouse that many
         // refreshes late (issue #57). 3D pictures are paced by `fps.rs` and left alone.
@@ -397,6 +517,33 @@ impl Gl {
             unsafe { self.gl.finish() };
         }
         out
+    }
+
+    /// The touch controls over the whole window (their picture is half its size).
+    fn draw_touch(&mut self, w: u32, h: u32) {
+        let gl = &self.gl;
+        let t = *self.touch.get_or_insert_with(|| texture(gl, true));
+        if let Some((px, tw, th)) = super::touchpad::pixels(w, h) {
+            upload(gl, t, &px, tw, th);
+        }
+        unsafe {
+            gl.color_mask(true, true, true, false);
+            gl.use_program(Some(self.blit));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
+            let u = |n: &'static str| uniform(gl, self.blit, n);
+            gl.uniform_4_f32(u("rect").as_ref(), -1.0, -1.0, 1.0, 1.0);
+            gl.uniform_1_i32(u("tex").as_ref(), 0);
+            gl.uniform_1_i32(u("words").as_ref(), 1);
+            gl.uniform_1_i32(u("flip").as_ref(), 0);
+            gl.uniform_1_f32(u("gamma").as_ref(), 1.0);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true);
+        }
     }
 
     /// FCOP_STATS' display in the top left corner, twice its size from 900 rows on (`new`: its

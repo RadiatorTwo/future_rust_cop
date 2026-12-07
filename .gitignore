@@ -13,3 +13,5 @@ game_files_us/
 .graphify/
 .graphifyignore
 /launcher/target/
+/android/target/
+/android/jniLibs/

@@ -141,9 +141,9 @@ impl Memory {
     }
 
     /// Make guest addresses [lo, hi) readable and writable (whole host pages: 16 KB on Apple
-    /// Silicon, where mprotect refuses 4 KB steps).
+    /// Silicon, where mprotect refuses 4 KB steps, and on Android, where newer devices have them).
     pub fn map(&self, lo: u32, hi: u32) {
-        const PAGE: u64 = if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) { 0x4000 } else { 0x1000 };
+        const PAGE: u64 = if cfg!(any(all(target_vendor = "apple", target_arch = "aarch64"), target_os = "android")) { 0x4000 } else { 0x1000 };
         let (lo, hi) = (lo & !(PAGE as u32 - 1), (hi as u64 + PAGE - 1) & !(PAGE - 1));
         let p = unsafe { self.base.add(lo as usize) };
         let n = (hi - lo as u64) as usize;
