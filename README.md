@@ -97,9 +97,15 @@ The app keeps its files in `~/Library/Application Support/fcop`: the game and yo
 The Android version is an early test. So far it has only been tested on one phone, a Galaxy
 S23 Ultra. The menus and videos work with touch. Missions still need touch controls.
 
-1. **Install** the APK. Start it once, so Android makes its folder.
-2. **Add the game.** Copy your CD image (or a copy of the CD) over USB into
-   `Android/data/io.github.future_rust_cop.fcop/files/game_files` and start the app again.
+1. **Install** the APK and start it.
+2. **Add the game.** Put an image of your CD (.iso or .bin) on the phone, for example in
+   Downloads. The app says it cannot find the game. Tap "Choose CD Image..." and pick the
+   image. The app takes the game from it and starts.
+
+You can also copy the CD image (or a copy of the CD) over USB into
+`Android/data/io.github.future_rust_cop.fcop/files/game_files` and start the app again.
+
+Gamepads work too.
 
 The Depth Buffer is off by default on Android, as are the other effects. Phones differ a lot
 in what their graphics drivers can do. If an effect does not work on your phone, the game

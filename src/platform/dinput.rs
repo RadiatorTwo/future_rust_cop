@@ -301,22 +301,31 @@ fn new_gilrs() -> Option<&'static mut Gilrs> {
 pub fn start() {
     #[cfg(windows)]
     super::dualsense::start();
+    #[cfg(target_os = "android")]
+    super::android_pad::start();
     GILRS.with(|g| {
         g.borrow_mut().get_or_insert_with(new_gilrs);
     });
 }
 
-/// Ids of pads read over HID (`dualsense`) start here, after gilrs' ones.
+/// Ids of pads read over HID (`dualsense`) start here, after gilrs' ones (Android: its pads,
+/// `android_pad`).
 const HID_IDS: usize = 1 << 16;
+/// The touch controls' pad when no other is there (`touchpad`).
+const TOUCH_ID: usize = 1 << 20;
 
-/// The pads read over HID (Windows: DualSense): number, name, state, buttons pressed since.
-fn hid_pads() -> Vec<(usize, &'static str, Pad, u32)> {
+/// The pads read over HID (Windows: DualSense) or from Android's input events: number, name,
+/// state, buttons pressed since, whether it is a Sony pad.
+fn hid_pads() -> Vec<(usize, &'static str, Pad, u32, bool)> {
     #[cfg(windows)]
     return super::dualsense::pads()
         .into_iter()
-        .map(|(n, name, s, pressed)| (n, name, Pad { stick: s.stick, buttons: s.buttons, start: s.start }, pressed))
+        .map(|(n, name, s, pressed)| (n, name, Pad { stick: s.stick, buttons: s.buttons, start: s.start }, pressed, true))
         .collect();
-    #[cfg(not(windows))]
+    // (Android gives no vendor without Java: not known as Sony's)
+    #[cfg(target_os = "android")]
+    return super::android_pad::pads().into_iter().map(|(n, name, pad, pressed)| (n, name, pad, pressed, false)).collect();
+    #[cfg(not(any(windows, target_os = "android")))]
     Vec::new()
 }
 
@@ -386,9 +395,9 @@ fn update() {
             Entry { pad, pressed: pressed_before(Some(id)) | new | pad.buttons, id: Some(id), name: p.name().to_string(), sony: p.vendor_id() == Some(0x054c) || sony_name(p.name()) }
         }));
     });
-    now.extend(hid.into_iter().map(|(n, name, pad, new)| {
+    now.extend(hid.into_iter().map(|(n, name, pad, new, sony)| {
         let id = Some(HID_IDS + n);
-        Entry { pad, pressed: pressed_before(id) | new | pad.buttons, id, name: name.to_string(), sony: true }
+        Entry { pad, pressed: pressed_before(id) | new | pad.buttons, id, name: name.to_string(), sony }
     }));
     #[cfg(windows)]
     {
@@ -437,6 +446,26 @@ fn update() {
         super::record::pad(&v);
     }
     let choices = *PLAYER_DEVICES.lock().unwrap();
+    // the touch controls (`touchpad`): into player 1's pad, else a pad of their own
+    if let Some(t) = super::touchpad::pad() {
+        match assigned(&now, 0, choices, true) {
+            Some(k) => {
+                let e = &mut now[k];
+                e.pad.buttons |= t.buttons;
+                e.pressed |= t.buttons;
+                e.pad.start |= t.start;
+                for (v, t) in e.pad.stick.iter_mut().zip(t.stick) {
+                    if t.abs() > v.abs() {
+                        *v = t;
+                    }
+                }
+            }
+            None => {
+                let id = Some(TOUCH_ID);
+                now.push(Entry { pad: t, pressed: pressed_before(id) | t.buttons, id, name: "Touch".to_string(), sony: false });
+            }
+        }
+    }
     let was = assigned(&pads, 0, choices, false).is_some_and(|k| pads[k].pad.start);
     let start = assigned(&now, 0, choices, false).is_some_and(|k| now[k].pad.start);
     *pads = now;
@@ -460,6 +489,7 @@ fn send_rumble(pads: &[Entry]) {
     if let Some(test) = rumble_test() {
         for e in pads {
             match e.id {
+                Some(TOUCH_ID) => super::touchpad::rumble(test.0, test.1),
                 #[cfg(windows)]
                 Some(id) if id >= HID_IDS => super::dualsense::set_rumble(id - HID_IDS, test.0, test.1),
                 Some(id) => gilrs_rumble(id, test.0, test.1),
@@ -478,6 +508,7 @@ fn send_rumble(pads: &[Entry]) {
         .collect();
     for (e, &(small, large)) in pads.iter().zip(&wanted) {
         match e.id {
+            Some(TOUCH_ID) => super::touchpad::rumble(small, large),
             #[cfg(windows)]
             Some(id) if id >= HID_IDS => super::dualsense::set_rumble(id - HID_IDS, small, large),
             Some(id) => gilrs_rumble(id, small, large),

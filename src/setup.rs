@@ -441,8 +441,22 @@ fn find_image(dir: &Path, depth: u32, want: fn(&mut Iso) -> bool) -> Option<Path
 /// files, FCopLAPD.exe last (an interrupted start does it again). The image itself goes to the
 /// recycle bin with the rest after that.
 fn from_image(path: &Path, root: &Path) -> Result<(), String> {
+    let iso = Iso::open(path).ok_or_else(|| format!("{} is not a CD image", path.display()))?;
+    from_iso(iso, path, root)
+}
+
+/// Android: the CD image the player chose in the system's picker (`file`; `name` for messages),
+/// into `root`; then the game as `game_exe` finds it.
+pub fn from_picked(file: std::fs::File, name: &str, root: &Path) -> Result<PathBuf, String> {
+    let iso = Iso::from_file(file).ok_or_else(|| {
+        format!("{name} is not a CD image this port can read (a file on the phone, not in a cloud: copy it onto the phone first).")
+    })?;
+    from_iso(iso, Path::new(name), root)?;
+    game_exe(root)
+}
+
+fn from_iso(mut iso: Iso, path: &Path, root: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Cannot read the CD image {}: {e}", path.display());
-    let mut iso = Iso::open(path).ok_or_else(|| format!("{} is not a CD image", path.display()))?;
     let top = iso.root();
     let Some((dir, exe)) = iso.find(&top, "FCopLAPD.exe", 6) else {
         return Err(format!("{} holds no FCopLAPD.exe: is it the Future Cop: L.A.P.D. CD?", path.display()));

@@ -25,3 +25,7 @@ opt-level = 3
 
 [profile.release]
 strip = true
+
+# winit with an input hook for gamepads (vendor/winit/PATCH-NOTES.md)
+[patch.crates-io]
+winit = { path = "../vendor/winit" }

@@ -34,6 +34,13 @@ pub fn run(args: Vec<String>) -> u32 {
     };
     let exe = match found {
         Ok(e) => e,
+        // Android: the player can choose a CD image in the system's file picker
+        #[cfg(target_os = "android")]
+        Err(text) => match splash::choose_image(&text, |file| setup::from_picked(file, "The chosen file", &setup::root())) {
+            Some(e) => e,
+            None => return 2,
+        },
+        #[cfg(not(target_os = "android"))]
         Err(text) => {
             splash::fail(&text);
             return 2;

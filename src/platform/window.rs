@@ -168,6 +168,43 @@ pub fn open(title: &str) {
     }
 }
 
+/// The app is in the background (Android, `App::suspended`): the game stops here, on its own
+/// thread, until it is back. Sound stops where it is and the game's clocks stand still (no
+/// frame sees the time away).
+fn background(h: &mut Host) {
+    log!("in the background: paused");
+    let time = super::kernel32::guest_us();
+    super::dsound::halt(true);
+    while !h.app.resumed {
+        if let winit::platform::pump_events::PumpStatus::Exit(_) = h.event_loop.pump_app_events(Some(Duration::from_millis(250)), &mut h.app) {
+            break;
+        }
+    }
+    super::kernel32::set_guest_us(time);
+    super::dsound::halt(false);
+    log!("back from the background");
+}
+
+/// Android: the start's error screen (`splash.rs`) on the game's event loop (only one may be
+/// made in a process), its own handler taking the events. Returns false off the main thread.
+#[cfg(target_os = "android")]
+pub fn pump_with<A: ApplicationHandler>(handler: &mut A, wait: Duration) -> bool {
+    if !on_main() {
+        return false;
+    }
+    with_host(|h| {
+        let _ = h.event_loop.pump_app_events(Some(wait), handler);
+    });
+    true
+}
+
+/// Android: whether the activity is resumed, as a handler of `pump_with` saw it last (the
+/// window's App would wait for a resume that came before).
+#[cfg(target_os = "android")]
+pub fn set_resumed(on: bool) {
+    with_host(|h| h.app.resumed = on);
+}
+
 /// Handle the window system's events, waiting up to `wait` for one.
 pub fn pump(wait: Duration) {
     if !on_main() {
@@ -184,6 +221,9 @@ pub fn pump(wait: Duration) {
             }
         }
         let _ = h.event_loop.pump_app_events(Some(wait), &mut h.app);
+        if cfg!(target_os = "android") && !h.app.resumed && h.app.window.is_some() {
+            background(h);
+        }
         h.app.catch_cursor();
         scripted(&mut h.app.input);
         if let Some(down) = super::dinput::poll() {
@@ -767,7 +807,20 @@ impl App {
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         self.resumed = true;
+        // back from the background (Android): a surface on the new window, the last picture
+        if let (Some(win), Some(gl)) = (&self.window, &mut self.gl) {
+            gl.resume(win);
+            self.draw();
+        }
         self.create(el);
+    }
+
+    /// Android: the app went into the background, its window's surface is going away.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.resumed = false;
+        if let Some(gl) = &mut self.gl {
+            gl.suspend();
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -781,6 +834,13 @@ impl ApplicationHandler for App {
                 use winit::event::TouchPhase;
                 let (device_id, position) = (t.device_id, t.location);
                 let button = |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+                // in a mission the fingers are a gamepad (`touchpad`), the mouse's finger stays it
+                if self.touch != Some(t.id) {
+                    let size = self.window.as_ref().map_or((1, 1), |w| (w.inner_size().width, w.inner_size().height));
+                    if super::touchpad::touch(t.id, t.phase, position.x as f32, position.y as f32, size.0, size.1) {
+                        return;
+                    }
+                }
                 match t.phase {
                     TouchPhase::Started if self.touch.is_none() => {
                         self.touch = Some(t.id);

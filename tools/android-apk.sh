@@ -3,7 +3,7 @@
 # emulator), signed with the Android debug key (~/.android/debug.keystore, made if missing).
 # Needs: the Android SDK (ANDROID_HOME, with build-tools and a platform), its NDK
 # (ANDROID_NDK_HOME or the newest in $ANDROID_HOME/ndk), cargo-ndk, the Rust targets
-# aarch64-linux-android and x86_64-linux-android, and a JDK (keytool).
+# aarch64-linux-android and x86_64-linux-android, and a JDK (javac, keytool).
 # Only arm64: ABIS=arm64-v8a tools/android-apk.sh
 set -e
 cd "$(dirname "$0")/.."
@@ -34,6 +34,13 @@ cargo run -q --release --example icon -- "$out/res/mipmap/ic_launcher.png"
 "$(exe aapt2)" compile --dir "$out/res" -o "$out/res.zip"
 "$(exe aapt2)" link -o "$out/unaligned.apk" -I "$platform/android.jar" --manifest android/AndroidManifest.xml \
     --min-sdk-version 26 --target-sdk-version "${platform##*-}" --version-name "$version" --version-code "$code" "$out/res.zip"
+# the activity's Java class (android/java: the file picker) as classes.dex
+mkdir -p "$out/classes" "$out/dex"
+javac -encoding UTF-8 --release 11 -nowarn -classpath "$platform/android.jar" -d "$out/classes" $(find android/java -name '*.java')
+# (d8 through java: Windows' d8.bat fails on a path with spaces)
+java -cp "$tools/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$platform/android.jar" --output "$out/dex" $(find "$out/classes" -name '*.class')
+cp "$out/dex/classes.dex" "$out/apk/"
+(cd "$out/apk" && "$(exe aapt)" add ../unaligned.apk classes.dex >/dev/null)
 # the libraries stored, not compressed: Android maps them straight from the APK
 cp -R android/jniLibs/. "$out/apk/lib/"
 (cd "$out/apk" && for so in lib/*/*.so; do "$(exe aapt)" add -0 so ../unaligned.apk "$so" >/dev/null; done)

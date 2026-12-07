@@ -16,9 +16,45 @@ unsafe extern "C" {
     fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
 }
 
-#[link(name = "android")]
-unsafe extern "C" {
-    fn ANativeActivity_finish(activity: *mut std::ffi::c_void);
+/// `f` with the activity (`FcopActivity`, android/java) through JNI, on this thread.
+fn with_activity<T>(f: impl FnOnce(&mut jni::Env, &jni::objects::JObject) -> jni::errors::Result<T>) -> Option<T> {
+    let app = crate::platform::window::ANDROID_APP.get()?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let activity = app.activity_as_ptr() as jni::sys::jobject;
+    vm.attach_current_thread(|env| {
+        // (not ours to delete: android-activity's global reference)
+        let obj = unsafe { jni::objects::JObject::from_raw(env, activity) };
+        f(env, &obj)
+    })
+    .map_err(|e: jni::errors::Error| eprintln!("warn: JNI: {e}"))
+    .ok()
+}
+
+/// Open the system's file picker for a CD image (its answer: `picked`).
+pub fn pick_image() -> bool {
+    with_activity(|env, a| env.call_method(a, jni::jni_str!("pickImage"), jni::jni_sig!("()V"), &[]).map(|_| ())).is_some()
+}
+
+/// The phone's vibration: `strength` 1...255 for `ms` milliseconds, 0 stops it.
+pub fn vibrate(ms: i32, strength: i32) {
+    use jni::objects::JValue;
+    with_activity(|env, a| {
+        env.call_method(a, jni::jni_str!("vibrate"), jni::jni_sig!("(II)V"), &[JValue::Int(ms), JValue::Int(strength)]).map(|_| ())
+    });
+}
+
+/// The picker's answer: None while it is open, Some(None) when the player cancelled, else the
+/// chosen file (open for reading).
+pub fn picked() -> Option<Option<std::fs::File>> {
+    let fd = with_activity(|env, a| {
+        let class = env.get_object_class(a)?;
+        env.get_static_field(&class, jni::jni_str!("picked"), jni::jni_sig!("I"))?.i()
+    })?;
+    match fd {
+        -2 => None,
+        fd if fd >= 0 => Some(Some(unsafe { std::fs::File::from_raw_fd(fd) })),
+        _ => Some(None),
+    }
 }
 
 /// Android's INFO priority.
@@ -91,12 +127,11 @@ pub fn main(app: AndroidApp) {
     output(&dir);
     eprintln!("fcop on Android, files in {}", dir.display());
     setup::set_app_folder(dir);
-    let activity = app.activity_as_ptr() as usize;
     let _ = crate::platform::window::ANDROID_APP.set(app);
     // on this thread: the window's events may be taken only here (its stack is large: `STACK`)
     let code = crate::start::run(Vec::new());
     // the activity ends first: a process gone while its activity is shown is started again
-    unsafe { ANativeActivity_finish(activity as *mut std::ffi::c_void) };
+    with_activity(|env, a| env.call_method(a, jni::jni_str!("end"), jni::jni_sig!("()V"), &[]).map(|_| ()));
     std::thread::sleep(std::time::Duration::from_millis(500));
     crate::platform::kernel32::terminate(code);
 }

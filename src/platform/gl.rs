@@ -5,7 +5,7 @@
 use glow::HasContext;
 #[cfg(not(target_os = "android"))]
 use glutin::context::GlProfile;
-use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, PossiblyCurrentGlContext, Version};
 use glutin::config::GlConfig;
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
@@ -26,8 +26,11 @@ pub const GLSL: &str = "#version 320 es\nprecision highp float;\nprecision highp
 
 pub struct Gl {
     pub gl: glow::Context,
-    surface: Surface<WindowSurface>,
+    /// None while Android has taken the window away (the app in the background: `suspend`)
+    surface: Option<Surface<WindowSurface>>,
     context: PossiblyCurrentContext,
+    /// for a new surface at `resume`
+    config: glutin::config::Config,
     blit: glow::Program,
     vao: glow::VertexArray,
     frame: glow::Texture,
@@ -43,6 +46,8 @@ pub struct Gl {
     raw_frame: Option<Vec<u32>>,
     /// FCOP_STATS' display (`stats.rs`), made at its first picture
     stats: Option<glow::Texture>,
+    /// the touch controls' picture (`touchpad.rs`), made at their first picture
+    touch: Option<glow::Texture>,
     video: glow::Texture,
     /// where the video is shown: x, y, width, height as parts of the 4:3 picture
     video_size: Option<(u32, u32)>,
@@ -249,7 +254,7 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface, context, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
+        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -345,21 +350,55 @@ impl Gl {
     /// V-Sync: the swap waits for the screen's next refresh.
     pub fn set_vsync(&mut self, on: bool) {
         self.vsync = on;
-        if let Err(e) = self.surface.set_swap_interval(&self.context, swap_interval(on)) {
+        let Some(surface) = &self.surface else { return };
+        if let Err(e) = surface.set_swap_interval(&self.context, swap_interval(on)) {
             super::log!("warn: V-Sync {}: {e}", if on { "on" } else { "off" });
         }
     }
 
     pub fn resize(&self, w: u32, h: u32) {
-        if let (Some(w), Some(h)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {
-            self.surface.resize(&self.context, w, h);
+        if let (Some(s), Some(w), Some(h)) = (&self.surface, NonZeroU32::new(w), NonZeroU32::new(h)) {
+            s.resize(&self.context, w, h);
         }
+    }
+
+    /// Android took the window's surface away (the app went into the background): the EGL
+    /// surface goes too. The context and everything in it stay; nothing is drawn until `resume`.
+    pub fn suspend(&mut self) {
+        if self.surface.is_some() {
+            let _ = self.context.make_not_current_in_place();
+            self.surface = None;
+        }
+    }
+
+    /// A new surface on the window's new one (Android, back from the background).
+    pub fn resume(&mut self, win: &Window) {
+        if self.surface.is_some() {
+            return;
+        }
+        let made = win.build_surface_attributes(Default::default()).ok().and_then(|a| {
+            let s = unsafe { self.config.display().create_window_surface(&self.config, &a) }.map_err(|e| super::log!("warn: GL surface: {e}")).ok()?;
+            self.context.make_current(&s).map_err(|e| super::log!("warn: GL surface current: {e}")).ok()?;
+            Some(s)
+        });
+        let Some(s) = made else { return };
+        let _ = s.set_swap_interval(&self.context, swap_interval(self.vsync));
+        self.surface = Some(s);
+        let size = win.inner_size();
+        self.resize(size.width, size.height);
+    }
+
+    /// There is a surface to draw into.
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
     }
 
     /// Draw the shown picture and the overlay into the window (w x h), letterboxed; with `shot`,
     /// read back the picture's area as 0RGB pixels; with `stats`, the frame rate display on top
     /// (passed in, as `new`'s V-Sync: the start window has no settings).
     pub fn draw(&mut self, w: u32, h: u32, shot: bool, stats: bool) -> Option<(Vec<u32>, u32, u32)> {
+        // (Android, in the background: nothing to draw into)
+        self.surface.as_ref()?;
         let stats = stats.then(super::stats::pixels);
         let gl = &self.gl;
         let (tex, fw, fh, words, gamma) = self.shown;
@@ -460,10 +499,17 @@ impl Gl {
                 .collect();
             (px, rw as u32, rh as u32)
         });
+        if super::touchpad::shown() {
+            self.draw_touch(w, h);
+        } else {
+            super::touchpad::not_shown();
+        }
         if let Some(new) = stats {
             self.draw_stats(new, w, h);
         }
-        let _ = self.surface.swap_buffers(&self.context);
+        if let Some(s) = &self.surface {
+            let _ = s.swap_buffers(&self.context);
+        }
         // 2D frames (menus, videos) with V-Sync: wait for the swap. The driver may queue several
         // swaps ahead of the screen, and the menu's highlight then followed the mouse that many
         // refreshes late (issue #57). 3D pictures are paced by `fps.rs` and left alone.
@@ -471,6 +517,33 @@ impl Gl {
             unsafe { self.gl.finish() };
         }
         out
+    }
+
+    /// The touch controls over the whole window (their picture is half its size).
+    fn draw_touch(&mut self, w: u32, h: u32) {
+        let gl = &self.gl;
+        let t = *self.touch.get_or_insert_with(|| texture(gl, true));
+        if let Some((px, tw, th)) = super::touchpad::pixels(w, h) {
+            upload(gl, t, &px, tw, th);
+        }
+        unsafe {
+            gl.color_mask(true, true, true, false);
+            gl.use_program(Some(self.blit));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
+            let u = |n: &'static str| uniform(gl, self.blit, n);
+            gl.uniform_4_f32(u("rect").as_ref(), -1.0, -1.0, 1.0, 1.0);
+            gl.uniform_1_i32(u("tex").as_ref(), 0);
+            gl.uniform_1_i32(u("words").as_ref(), 1);
+            gl.uniform_1_i32(u("flip").as_ref(), 0);
+            gl.uniform_1_f32(u("gamma").as_ref(), 1.0);
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true);
+        }
     }
 
     /// FCOP_STATS' display in the top left corner, twice its size from 900 rows on (`new`: its

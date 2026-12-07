@@ -735,6 +735,7 @@ dependencies = [
  "glutin-winit",
  "hidapi",
  "iced-x86",
+ "jni",
  "libc",
  "png",
  "raw-window-handle",

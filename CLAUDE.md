@@ -102,7 +102,8 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   a Close button); none with `FCOP_BATCH=1` (tests). Closing it while starting quits. On Linux
   it is a second process, `fcop --splash` (winit allows one event loop a process), drawn with
   the dialogs' font through `gl.rs`, its texts sent line by line on its stdin (end of input:
-  it closes; after an error it waits for Close).
+  it closes; after an error it waits for Close). On Android only the error is shown, in the
+  app's own process (`splash::unix::fail`, Close or Back).
   The release ships `dist/game_files/README.txt` (kept there).
 - Icon: `assets/fcop.ico` (the user's). Windows: resource 1 of fcop.exe and fcop-launcher.exe
   (`assets/fcop.rc`, `embed-resource` in build.rs / launcher/build.rs); `src/icon.rs` sets it on
@@ -850,7 +851,9 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   up and compiles as before (the fork made Windows need the launcher; the user kept ours).
 
 - Android (PLAN.md, "Android"; branch feat/android): `android/` is its own crate and workspace
-  (cdylib `libfcop_android.so`, NativeActivity without Java, `AndroidManifest.xml`, package
+  (cdylib `libfcop_android.so`, NativeActivity with one Java class, `android/java/.../FcopActivity.java`
+  (the file picker: "Choose CD Image..." on the error screen, `splash::choose_image`, read by
+  `setup::from_picked`; JNI in `android.rs`), `AndroidManifest.xml`, package
   io.github.future_rust_cop.fcop); `tools/android-apk.sh` builds `target/fcop-<version>-android.apk`
   (cargo-ndk, aapt2, aapt add -0, zipalign -P 16, ~/.android/debug.keystore; `ABIS=arm64-v8a`
   for the phone only). SDK here: `C:/Program Files (x86)/Android/android-sdk` (NDK 28.2;
@@ -862,7 +865,14 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `src/android.rs`: android_main runs the game on its own thread (only it may take the
   window's events; its 256 MB stack from RUST_MIN_STACK, set by the library's .init_array
   entry in `android/src/lib.rs`), ends with ANativeActivity_finish (else Android restarts the
-  process). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
+  process). Gamepads: `platform/android_pad.rs`, fed by a hook in our winit
+  (`vendor/winit`, patched in only by android/Cargo.toml: winit made sticks touches), read by
+  `dinput::hid_pads`; in the background (winit's `suspended`) the EGL surface goes
+  (`Gl::suspend` / `resume`) and the game waits in `window::background` (sound halted, clocks
+  held); `adb shell input joystick motionevent MOVE x y` / `input gamepad keyevent
+  BUTTON_A` fake a pad (device -1). Touch controls in missions: `platform/touchpad.rs` (fingers as a
+  pad merged into player 1's in `dinput::update`, drawn by `Gl::draw_touch`, REG_DWORD
+  `TouchControls`, `FCOP_TOUCH`; its motors vibrate the phone through `FcopActivity.vibrate`). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
   `noperspective` dropped: w is 1). The depth attachment is RGBA8 there (`glide::GDEPTH_PACKED`:
   8 / z in 24 bits, mask in A): with MSAA Adreno broke on any attachment of more than 4 bytes
   a sample beside the picture (black 3D picture, GPU fault with AO). DepthBuffer defaults
@@ -874,7 +884,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `am force-stop` / `am start -n io.github.future_rust_cop.fcop/android.app.NativeActivity`,
   screencap after ~40 s (loading is slow). A locked phone gives black screenshots: `svc power
   stayon usb` (off again after: `false`), the user unlocks it. A GPU fault shows in logcat as
-  Adreno-GSL `log_gpu_snapshot`. Leave fcop.env empty after tests.
+  Adreno-GSL `log_gpu_snapshot`. Profiling: the app is `profileable`, `adb shell simpleperf record --app
+  io.github.future_rust_cop.fcop -e cpu-clock --trace-offcpu --call-graph fp`, symbols with a
+  build under `CARGO_PROFILE_RELEASE_STRIP=false`. Glide's batches get new buffer storage each
+  on Android (glBufferSubData into a buffer in use made Adreno wait: 33 -> 121 fps). Leave fcop.env empty after tests.
 
 ## Releases
 

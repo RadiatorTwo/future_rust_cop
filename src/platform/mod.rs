@@ -21,6 +21,8 @@ pub mod dshow;
 pub mod dsound;
 #[cfg(windows)]
 pub mod dualsense;
+#[cfg(target_os = "android")]
+pub mod android_pad;
 pub mod effects;
 pub mod fps;
 pub mod framelog;
@@ -45,6 +47,7 @@ pub mod sample;
 pub mod savestate;
 pub mod shadows;
 pub mod stats;
+pub mod touchpad;
 pub mod user32;
 pub mod terrain;
 pub mod tonemap;

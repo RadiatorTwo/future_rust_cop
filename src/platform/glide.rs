@@ -1288,13 +1288,20 @@ impl Glide {
             let (zonly, ztest_u, zbias_u) = (u.zonly.clone(), u.ztest.clone(), u.zbias.clone());
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             let bytes = std::slice::from_raw_parts(self.batch.as_ptr() as *const u8, self.batch.len() * 4);
-            if self.vbo_at + bytes.len() > VBO_SIZE {
+            if cfg!(target_os = "android") {
+                // Adreno waited for the GPU at every glBufferSubData into a buffer it still drew
+                // from (~40% of the game thread, 30 ms frames): new storage for each batch
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+                self.vbo_at = 0;
+            } else if self.vbo_at + bytes.len() > VBO_SIZE {
                 gl.buffer_data_size(glow::ARRAY_BUFFER, VBO_SIZE.max(bytes.len()) as i32, glow::STREAM_DRAW);
                 self.vbo_at = 0;
             }
             // the part written was never drawn from since the buffer was made: no wait (glBufferSubData:
             // mapping the range made the driver's thread catch up at every batch, ~0.3 ms a picture)
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, self.vbo_at as i32, bytes);
+            if !cfg!(target_os = "android") {
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, self.vbo_at as i32, bytes);
+            }
             let (first, count) = ((self.vbo_at / (4 * VERTEX)) as i32, (self.batch.len() / VERTEX) as i32);
             if zwrite {
                 // first the depth alone, where the alpha is at least 0.75 when it counts
