@@ -8,6 +8,7 @@
 0x406a30  frame_wait              waits until 8 ticks passed since frame_start_ticks (busy loop on clock_ticks, returns to 0x406a56), sets frame_dt (max 60), small palette/light animations; hooked: cheats.rs runs cheats here
 0x406b20  frame_wait_net          the same for network games
 0x407360  frame_one_view          one frame, one view: logic block, render block, after-render logic (see fps.rs)
+0x405cb0  map_view                a player's map (robot data +0x310 set: open, toggled by the map key in 0x407360 via 0x4465c0 and +0x320): pans with Turn bits (x, +0x314) and Forward/Back (z, +0x316), place at +0x304
 0x4076d0  frame_split_screen      the same for split screen (render block twice)
 0x407d70  after_frame             after the frame: adds messages and indicators to the display list for the next frame
 0x407fe0  frame_end               mission end timer, then 0x4063c0 and frame_show

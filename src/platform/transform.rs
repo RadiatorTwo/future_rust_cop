@@ -79,6 +79,46 @@ pub fn read_controls(c: &mut Cpu) {
     if down {
         c.r[EAX] |= BITS;
     }
+    c.r[EAX] = map_pan(player, c.r[EAX]);
+}
+
+/// The map (issue #80): 0x405cb0 pans it left/right with Turn (0x10000000 left, 0x20000000
+/// right) and up/down with Forward/Back. Our Xbox profile turns with the right stick, so the
+/// map took one axis from each stick. While the player's map is open (robot data +0x310, which
+/// the mission frame 0x407360 toggles at each map press; game logic waits meanwhile) Jink left
+/// / right (0x100000 / 0x200000: the left stick's X there, A / D on the keyboard) pan too,
+/// and the right stick in all four directions.
+/// In a network game read_controls(0) is this computer's player, view [0x511fa0] & 0xf.
+fn map_pan(player: u32, bits: u32) -> u32 {
+    const PLAYERS: Us = Us(0x511fd0);
+    const NET: Us = Us(0x511fa0);
+    let m = mem();
+    let net = m.rd32(NET.at()) as i32;
+    let view = if net >= 0 { net as u32 & 0xf } else { player };
+    let actor = m.rd32(PLAYERS.at() + 4 * view.min(1));
+    let data = if actor != 0 { m.rd32(actor + 0xac) } else { 0 };
+    if data == 0 || m.rd8(data + 0x310) == 0 {
+        return bits;
+    }
+    let mut bits = bits;
+    if bits & 0x10_0000 != 0 {
+        bits |= 0x1000_0000;
+    }
+    if bits & 0x20_0000 != 0 {
+        bits |= 0x2000_0000;
+    }
+    // the right stick pans both ways too, whatever it is bound to (y < 0 up: Forward)
+    if let Some(pad) = dinput::player_pad(player) {
+        const DEAD_ZONE: f32 = 0.25;
+        let [_, _, x, y] = pad.stick;
+        for (on, bit) in [(x < -DEAD_ZONE, 0x1000_0000), (x > DEAD_ZONE, 0x2000_0000),
+                          (y < -DEAD_ZONE, 0x4000_0000), (y > DEAD_ZONE, 0x8000_0000)] {
+            if on {
+                bits |= bit;
+            }
+        }
+    }
+    bits
 }
 
 /// controls_default hook: after the game read controls.txt (or took the profiles), ours from
