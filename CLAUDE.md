@@ -28,12 +28,14 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   description; "?" marks guesses). Keep it current when something new is understood.
 - `src/image.rs`: the EXE's sections and imports; `data/functions.json` and `data/symbols.txt`
   are built into the program (`include_str!`: fcop.exe needs no files of its own).
-- `src/ver.rs`: versions of FCopLAPD.exe (US, German). Everything we know is by US addresses
+- `src/ver.rs`: versions of FCopLAPD.exe (US, German, French). Everything we know is by US addresses
   (functions.json, symbols.txt, hooks, the game data the platform reads); a US address in code
   is `Us(0x...)`, `.at()` gives its place in the version that runs. `Image::load` picks the
   version by SHA-256 (`ver::of_exe`, first choice stays). The German EXE is the same code linked
   again a week later: functions and data a few bytes to ~4 KB elsewhere, 3 functions not there
-  (`ver::gone`: discovery leaves them out, no synthetic functions there). `data/map-de.txt`
+  (`ver::gone`: discovery leaves them out, no synthetic functions there); the French one
+  likewise (same 3 gone, `data/map-fr.txt`; its CD image is plain ISO 9660, unused save slot
+  "-VIDE-"). `data/map-de.txt`
   (only addresses: `<US address> <delta>` from there on, `-` = not in this version) is made
   by `examples/vermap.rs <us exe> <other exe>`: both .text sections decoded and compared with
   addresses masked; equal runs give the code's moves, the addresses the matched instructions
@@ -927,7 +929,7 @@ source by HTTP to it (copy and paste there is text only).
   signs). Exact s64 shadow for the fild/fistp qword memcpy idiom.
 - CD check: volume label FCOP_CD on drive D:, paths like D:\FCopLAPD\Missions\...; the CD's
   root MISSIONS folder is the Mac version (big-endian). Videos are MPEG-1 in the CD's Video
-  folder. Supported EXEs: US SHA-256 2dcdd1e7...7e5e, German bffbc4bb...74f4 (`src/ver.rs`).
+  folder. Supported EXEs: US SHA-256 2dcdd1e7...7e5e, German bffbc4bb...74f4, French 7dad6dfb...718b (`src/ver.rs`).
 
 ## Next steps
 

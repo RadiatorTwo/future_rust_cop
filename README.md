@@ -40,7 +40,7 @@ using [iced-x86] and [Cranelift]. Everything the game expects from Windows and D
 
 ### Requirements
 
-- The PC version of the game, **US** or **German**. fcop tells you if your version is not
+- The PC version of the game, **US**, **German** or **French**. fcop tells you if your version is not
   supported.
 - Windows or Linux (64-bit) with OpenGL 3.3, or macOS on Apple Silicon.
 - On Linux you also need ALSA (or PipeWire/PulseAudio) for sound and libudev for gamepads.

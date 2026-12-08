@@ -165,15 +165,20 @@ const PLAYER_TITLES: [u32; 2] = [1025, 1154];
 
 /// The Load / Save Game dialog: its combo box holds the slots, its text the save's name.
 const LOAD_SAVE: u32 = 163;
-/// the name of an unused slot (the game refuses it as a save's name): US, German version
-const EMPTY_SLOT: [&str; 2] = ["-EMPTY-", "-LEER-"];
+/// the name of an unused slot (the game refuses it as a save's name): US, German, French version
+const EMPTY_SLOT: [&str; 3] = ["-EMPTY-", "-LEER-", "-VIDE-"];
+/// the title's word when saving ("Save Game", "SAUVEGARDER PARTIE", German "Speichern")
+const SAVE_WORDS: [&str; 3] = ["save", "speicher", "sauve"];
 
 /// A gamepad clicks control k (before the click): saving to an unused slot, which needs a
 /// name the pad cannot type, gets "Save <slot>".
 pub fn pad_click(d: &mut Dialog, k: usize) {
     let ok = matches!(d.controls[k].kind, Kind::Push { .. }) && d.controls[k].text.trim().eq_ignore_ascii_case("ok");
     // the game writes "Save Game" or "Load Game" into a static text at the top
-    let saving = d.controls.iter().any(|c| matches!(c.kind, Kind::Static) && c.text.to_ascii_lowercase().contains("save"));
+    let saving = d.controls.iter().any(|c| {
+        let t = c.text.to_ascii_lowercase();
+        matches!(c.kind, Kind::Static) && SAVE_WORDS.iter().any(|w| t.contains(w))
+    });
     if d.template != LOAD_SAVE || !ok || !saving {
         return;
     }

@@ -1,5 +1,5 @@
-//! Builds the address map from the supported EXE to another version of it (the German one is
-//! the same code linked again: functions and data moved by a few bytes):
+//! Builds the address map from the supported EXE to another version of it (the German and French
+//! ones are the same code linked again: functions and data moved by a few bytes):
 //!   vermap <us FCopLAPD.exe> <other FCopLAPD.exe> > data/map-<name>.txt
 //! Both .text sections are decoded from start to end and the instructions compared with the
 //! addresses in them masked out; equal runs give the code's moves, the addresses that matched

@@ -315,7 +315,9 @@ Next:
 - [x] German version (2026-11-02): recognised by SHA-256, US addresses moved by
       `data/map-de.txt` (`src/ver.rs`, `examples/vermap.rs`); UDF CD images (`src/iso.rs`).
       Plays like the US one (menu, missions, graphics, sound, input)
-- [ ] German version: check our rows in Preferences / pause bar with the longer German
+- [x] French version (2026-12-09): SHA-256 and `data/map-fr.txt`; installs from its CD image
+      (launcher too), first mission plays. Its save dialog's unused slot "-VIDE-"
+- [ ] German / French version: check our rows in Preferences / pause bar with the longer German
       texts; save games and network play between German and US untested (network likely
       incompatible)
 - Languages (looked at 2026-12-07, nothing built, the user's choice): the "USA, Europe" CD
