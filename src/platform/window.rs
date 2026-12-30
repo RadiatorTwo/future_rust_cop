@@ -9,7 +9,7 @@ use super::log;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -56,6 +56,8 @@ struct App {
     cursor_caught: bool,
     /// the cursor as last set on the window: hidden
     cursor_hidden: bool,
+    /// when a video was last seen playing (the cursor is hidden until shortly after)
+    video_seen: Option<Instant>,
     /// a gamepad chooses in the menu (its frame shows the item; the cursor is hidden)
     pad_focus: bool,
     /// Latest player-one Start state and the state currently sent as Escape.
@@ -135,6 +137,7 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     focused: true,
                     cursor_caught: false,
                     cursor_hidden: false,
+                    video_seen: None,
                     pad_focus: false,
                     player_start: false,
                     pad_escape: false,
@@ -757,8 +760,15 @@ impl App {
     fn catch_cursor(&mut self) {
         let Some(win) = &self.window else { return };
         let catch = self.focused && CURSOR_HIDDEN.load(Ordering::Relaxed) && !free_cursor();
-        // hidden while a gamepad chooses in the menu too (`menupad`)
-        let hide = catch || self.focused && self.pad_focus && !free_cursor();
+        // hidden, but not confined, while a gamepad chooses in the menu (`menupad`) and while a
+        // video plays (the game leaves the cursor on it, issue #87); half a second longer, so it
+        // does not flash up between two videos (the game waits 0.2 s before each)
+        if super::menupad::video_playing() {
+            self.video_seen = Some(Instant::now());
+        } else if self.video_seen.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.video_seen = None;
+        }
+        let hide = catch || self.focused && (self.pad_focus || self.video_seen.is_some()) && !free_cursor();
         if hide != self.cursor_hidden {
             self.cursor_hidden = hide;
             win.set_cursor_visible(!hide);

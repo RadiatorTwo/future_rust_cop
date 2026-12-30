@@ -86,7 +86,8 @@ static STATE: Mutex<State> = Mutex::new(State {
 /// An item's rectangle (x, y, w, h).
 pub type Rect = (i32, i32, i32, i32);
 
-fn video_playing() -> bool {
+/// Whether the game plays a video (0x408800 until its end or 0x408ab0).
+pub fn video_playing() -> bool {
     let m = mem();
     m.rd32(VIDEO.at()) != 0 && m.rd8(VIDEO_FLAGS.at()) & 1 != 0
 }
