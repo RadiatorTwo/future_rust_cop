@@ -690,7 +690,13 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   MSAA image resolved at swap, G-buffer RG32F + D32F, texture arrays with mipmaps by blits of
   the layers downloaded into, a vertex ring per picture, pipelines by `Key`, the batch state as
   push constants. Shaders `shaders/glide.*`, `shaders/blit.*` (GLSL 450, SPIR-V checked in,
-  `glslc -O`). Vulkan's y points down: no flips. Post passes not ported yet (skipped).
+  `glslc -O`). Vulkan's y points down: no flips. Post passes (`vpost.rs`: a fragment shader over
+  the view's box, inputs as push descriptors, values as push constants; view space there has y
+  down, the CPU flips the sun's, the lights' and the map's axes' y): tone mapping, AO with the
+  screen-space sun, dynamic lights, the shadow map (`shadows::fit` places it for either
+  renderer; `Gpu::shadow_map`, `shaders/shadow.*`, `shaders/sun_map.glsl`). Not yet: the rays,
+  lit smoke, heat, bloom, motion vectors, DLSS (PLAN-RTX.md step 6). An image a pass binds but
+  does not use must still be in the layout the binding names (validation).
 - `wide.rs`: widescreen (Hor+). k = (4/3) / aspect scales camera-space x before the
   projections (0x453740 terrain vertex, 0x457340 object points, 0x457140 sprites) and the
   sphere view tests (0x452fd0 terrain cells, 0x4572a0 objects); target markers (0x435330,

@@ -14,6 +14,17 @@ use std::collections::HashMap;
 
 const VERT: &[u8] = include_bytes!("../../shaders/glide_vert.spv");
 const FRAG: &[u8] = include_bytes!("../../shaders/glide_frag.spv");
+const SHADOW_VERT: &[u8] = include_bytes!("../../shaders/shadow_vert.spv");
+const SHADOW_FRAG: &[u8] = include_bytes!("../../shaders/shadow_frag.spv");
+
+/// The sun's shadow a view gets in `Gpu::ao` (as `ao::Sun` for OpenGL).
+pub enum Sun {
+    None,
+    /// screen-space: toward the sun in view space (y up, as GL's)
+    Ray([f32; 3]),
+    /// the view's shadow map, drawn by `Gpu::shadow_map`
+    Map(super::shadows::Fit),
+}
 
 /// The vertex ring of a picture in flight.
 const RING: u64 = 16 << 20;
@@ -72,6 +83,13 @@ pub struct Gpu {
     ao: Option<([Img; 2], Img)>,
     /// the dynamic lights of the view (`lights`): places and reach, colours
     light_tex: Option<Img>,
+    /// the sun's shadow map (`shadow_map`): the casters' layout and pipeline, the depth image
+    /// (1x1 until the first map: the passes' binding always has an image) and the sampler
+    /// that compares
+    smap_layout: vk::PipelineLayout,
+    smap_pipeline: vk::Pipeline,
+    smap: Img,
+    smap_sampler: vk::Sampler,
 }
 
 /// GL's blend factor as Vulkan's.
@@ -96,6 +114,10 @@ fn colour_format(hdr: bool) -> vk::Format {
 
 const GBUF: vk::Format = vk::Format::R32G32_SFLOAT;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
+/// The shadow map's image: drawn into, then looked up.
+const SMAP_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT.as_raw() | vk::ImageUsageFlags::SAMPLED.as_raw());
+/// Bytes of the casters' push constants (shaders/shadow.vert).
+const SMAP_PUSH: u32 = 88;
 
 impl Gpu {
     pub fn open(v: &mut Vkr) -> Result<Gpu, String> {
@@ -135,6 +157,31 @@ impl Gpu {
             }
             let ring = [v.buffer(RING, vk::BufferUsageFlags::VERTEX_BUFFER, true)?, v.buffer(RING, vk::BufferUsageFlags::VERTEX_BUFFER, true)?];
             let sampler = sampler(v, 1.0)?;
+            // the shadow map: the casters' vertices with the texture arrays, only the depth written
+            let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(SMAP_PUSH)];
+            let smap_layout = v.device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sets).push_constant_ranges(&ranges), None).map_err(err("pipeline layout"))?;
+            let ds = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::LESS);
+            let (vb, attrs) = vertex_input();
+            // (the caster's shader takes no colour and no effect)
+            let attrs: Vec<_> = attrs.into_iter().filter(|a| a.location != 1 && a.location != 7).collect();
+            let smap_pipeline = graphics_pipeline(&v.device, smap_layout, SHADOW_VERT, SHADOW_FRAG, &vb, &attrs, vk::PrimitiveTopology::TRIANGLE_LIST, &[], &[], DEPTH, one, Some(ds))?;
+            let smap = v.image(1, 1, DEPTH, SMAP_USAGE, 1, 1, one, false)?;
+            v.transition(&smap, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let smap_sampler = v
+                .device
+                .create_sampler(
+                    &vk::SamplerCreateInfo::default()
+                        .mag_filter(vk::Filter::LINEAR)
+                        .min_filter(vk::Filter::LINEAR)
+                        .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+                        .compare_enable(true)
+                        .compare_op(vk::CompareOp::LESS_OR_EQUAL)
+                        .max_lod(0.25),
+                    None,
+                )
+                .map_err(err("sampler"))?;
             Ok(Gpu {
                 set_layout,
                 layout,
@@ -153,6 +200,10 @@ impl Gpu {
                 post: super::vpost::Post::new(v)?,
                 ao: None,
                 light_tex: None,
+                smap_layout,
+                smap_pipeline,
+                smap,
+                smap_sampler,
             })
         }
     }
@@ -297,20 +348,7 @@ impl Gpu {
             .depth_test_enable(k.depth != 0)
             .depth_write_enable(depth_pass)
             .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
-        let vb = [vk::VertexInputBindingDescription::default().binding(0).stride(4 * VERTEX as u32).input_rate(vk::VertexInputRate::VERTEX)];
-        let a = |location, format, offset| vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset);
-        let f2 = vk::Format::R32G32_SFLOAT;
-        let f4 = vk::Format::R32G32B32A32_SFLOAT;
-        let attrs = [
-            a(0, f2, 0),
-            a(1, f4, 8),
-            a(2, f2, 24),
-            a(3, f4, 32),
-            a(4, vk::Format::R32G32B32A32_UINT, 48),
-            a(5, f4, 64),
-            a(6, vk::Format::R32_SFLOAT, 80),
-            a(7, vk::Format::R32_UINT, 84),
-        ];
+        let (vb, attrs) = vertex_input();
         let topology = if k.points { vk::PrimitiveTopology::POINT_LIST } else { vk::PrimitiveTopology::TRIANGLE_LIST };
         let depth_format = if k.attached { DEPTH } else { vk::Format::UNDEFINED };
         let p = graphics_pipeline(&v.device, self.layout, VERT, FRAG, &vb, &attrs, topology, &blends, &formats, depth_format, vk::SampleCountFlags::from_raw(k.samples), Some(ds))?;
@@ -382,10 +420,9 @@ impl Gpu {
         rect(d.scissor, d.target)
     }
 
-    /// The AO and the screen-space sun over the view's box (GL's, from below), as
-    /// `ao::Ssao::run` (`sun`: toward the sun in view space, y up as GL's; `show` as its last
-    /// pass takes it).
-    pub fn ao(&mut self, v: &mut Vkr, clip: [i32; 4], ao: bool, sun: Option<[f32; 3]>, show: i32) {
+    /// The AO and the sun's shadow over the view's box (GL's, from below), as `ao::Ssao::run`
+    /// (`sun`: screen-space or the shadow map just drawn; `show` as its last pass takes it).
+    pub fn ao(&mut self, v: &mut Vkr, clip: [i32; 4], ao: bool, sun: &Sun, show: i32) {
         use super::vpost::{Blend, Frag, words};
         let Some(t) = &self.target else { return };
         let Some((g, _)) = &t.gbuf else { return };
@@ -411,12 +448,38 @@ impl Gpu {
             }
         }
         let Some((half, near)) = &self.ao else { return };
+        // a pass that does not run leaves its image as it is: still bound to the next one, so
+        // in the layout a binding names (new ones: their contents are never read then)
+        for i in [&half[0], &half[1], near] {
+            if i.layout.get() == vk::ImageLayout::UNDEFINED {
+                v.transition(i, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            }
+        }
         let ms = t.samples > 1;
         let drawn = t.ms.as_ref().unwrap_or(&t.colour);
         let focal = 4096.0 * h as f32 / 1920.0;
         let size = [w, h, focal.to_bits()];
         let full = |i: &Img| vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: i.w, height: i.h } };
-        let half_pass = ao || sun.is_some();
+        // the sun's shadow in the half-resolution pass (1 screen-space, 2 the map at Low
+        // quality), or the map per pixel in the last
+        let look = super::shadows::look();
+        let (sun_half, sun_full) = match sun {
+            Sun::Ray(_) => (1u32, false),
+            Sun::Map(_) if !look.full => (2, false),
+            Sun::Map(_) => (0, true),
+            Sun::None => (0, false),
+        };
+        let half_pass = ao || sun_half != 0;
+        let sun_k = super::shadows::sun_strength();
+        // the map's values for a pass: the axes (y flipped: view space here has y down) with the
+        // reach, the taps' spacing and `w` in their fourth places, then the box
+        let map = |w: f32| -> [u32; 16] {
+            let Sun::Map(f) = sun else { return [0; 16] };
+            let [x, y, z] = f.axes;
+            [x[0], -x[1], x[2], super::shadows::far(), y[0], -y[1], y[2], look.step, z[0], -z[1], z[2], w, f.rect[0], f.rect[1], f.rect[2], f.rect[3]].map(f32::to_bits)
+        };
+        let sdepth = if let Sun::Map(f) = sun { f.depth } else { [0.0, 1.0] }.map(f32::to_bits);
+        let smap = (2, self.smap.view, self.smap_sampler);
         let post = &mut self.post;
         let mut run = |v: &mut Vkr| -> Result<(), String> {
             v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
@@ -431,23 +494,27 @@ impl Gpu {
             if half_pass {
                 // the AO (and the sun's shadow) at half resolution; view space here has y down
                 let p = post.pipeline(v, Frag::Ao(ms), vk::Format::R8G8_UNORM, 1, Blend::None)?;
-                let d = sun.unwrap_or([0.0, 1.0, 0.0]);
-                let push = words(&[
+                let d = if let Sun::Ray(d) = sun { *d } else { [0.0, 1.0, 0.0] };
+                let mut push = vec![
                     w,
                     h,
                     focal.to_bits(),
                     super::ao::RADIUS.to_bits(),
                     (h as f32 / 4.0).to_bits(),
                     ao as u32,
-                    sun.is_some() as u32,
+                    sun_half,
                     super::shadows::SUN_LENGTH.to_bits(),
                     d[0].to_bits(),
                     (-d[1]).to_bits(),
                     d[2].to_bits(),
-                    super::shadows::sun_strength().to_bits(),
+                    sun_k.to_bits(),
                     super::ao::step().to_bits(),
-                ]);
-                post.draw(v, p, &half[0], full(&half[0]), &[depth, (3, near.view, v.nearest)], &push);
+                    look.taps as u32,
+                    sdepth[0],
+                    sdepth[1],
+                ];
+                push.extend(map(0.0));
+                post.draw(v, p, &half[0], full(&half[0]), &[depth, (3, near.view, v.nearest), smap], &words(&push));
                 // blurred across, then down
                 let p = post.pipeline(v, Frag::AoBlur(ms), vk::Format::R8G8_UNORM, 1, Blend::None)?;
                 for (from, to, dir) in [(0, 1, [1u32, 0]), (1, 0, [0, 1])] {
@@ -461,8 +528,10 @@ impl Gpu {
             // the picture times the AO and the sun's shadow
             let blend = if show == 0 { Blend::Multiply } else { Blend::None };
             let p = post.pipeline(v, Frag::AoApply(ms), drawn.format, t.samples, blend)?;
-            let push = words(&[w, h, focal.to_bits(), super::ao::STRENGTH.to_bits(), show as u32, half_pass as u32]);
-            post.draw(v, p, drawn, r, &[depth, (1, half[0].view, v.nearest)], &push);
+            let mut push = vec![w, h, focal.to_bits(), super::ao::STRENGTH.to_bits(), show as u32, half_pass as u32, sun_full as u32, look.taps as u32];
+            push.extend(map(sun_k));
+            push.extend(sdepth);
+            post.draw(v, p, drawn, r, &[depth, (1, half[0].view, v.nearest), smap], &words(&push));
             Ok(())
         };
         if let Err(e) = run(v) {
@@ -560,6 +629,94 @@ impl Gpu {
         unsafe { v.device.cmd_clear_attachments(cmd, &clears, &[r]) };
     }
 
+    /// Vertices into this picture's ring: the buffer and where they are in it. None: full.
+    fn ring_put(&mut self, v: &mut Vkr, batch: &[u32]) -> Option<(vk::Buffer, u64)> {
+        // (the picture begun first: the ring was free when its fence was)
+        v.cmd();
+        let bytes = unsafe { std::slice::from_raw_parts(batch.as_ptr() as *const u8, batch.len() * 4) };
+        if self.ring_at.0 != v.pictures {
+            self.ring_at = (v.pictures, 0);
+        }
+        let at = self.ring_at.1;
+        if at + bytes.len() as u64 > RING {
+            super::log!("warn: vulkan: Glide's vertex ring is full this picture");
+            return None;
+        }
+        let ring = &self.ring[(v.pictures & 1) as usize];
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ring.ptr.add(at as usize), bytes.len()) };
+        self.ring_at.1 = (at + bytes.len() as u64).next_multiple_of(4 * VERTEX as u64);
+        Some((ring.buf, at))
+    }
+
+    /// The sun's shadow map of a view (as `shadows::ShadowMap::render` for OpenGL): the casters
+    /// (`glide`'s batched vertices, triangles; x, y in `space` units) drawn from the sun into
+    /// the map `f` describes. False: not drawn.
+    pub fn shadow_map(&mut self, v: &mut Vkr, casters: &[u32], f: &super::shadows::Fit, space: (f32, f32)) -> bool {
+        let Some(t) = &self.target else { return false };
+        let (tw, th) = (t.w as f32, t.h as f32);
+        let size = f.size as u32;
+        if self.smap.w != size {
+            match v.image(size, size, DEPTH, SMAP_USAGE, 1, 1, vk::SampleCountFlags::TYPE_1, false) {
+                Ok(i) => v.trash(Trash::Img(std::mem::replace(&mut self.smap, i))),
+                Err(e) => {
+                    super::log!("error: vulkan: shadow map: {e}");
+                    return false;
+                }
+            }
+        }
+        // (texels are fetched from level 0: no mipmaps needed)
+        for img in [&self.array, &self.alpha] {
+            v.transition(img, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        }
+        let Some((ring, at)) = self.ring_put(v, casters) else { return false };
+        v.end_rendering();
+        v.transition(&self.smap, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL);
+        let cmd = v.cmd();
+        // view space here has y down: the axes' y flipped, their products as OpenGL's
+        let [ax, ay, az] = f.axes;
+        let focal = 4096.0 * th / 1920.0;
+        let push: Vec<u8> = [
+            space.0, space.1, tw, th,
+            ax[0], -ax[1], ax[2], focal,
+            ay[0], -ay[1], ay[2], 0.0,
+            az[0], -az[1], az[2], 0.0,
+            f.rect[0], f.rect[1], f.rect[2], f.rect[3],
+            f.depth[0], f.depth[1],
+        ]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+        debug_assert_eq!(push.len() as u32, SMAP_PUSH);
+        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: size, height: size } };
+        unsafe {
+            let dev = &v.device;
+            let depth = vk::RenderingAttachmentInfo::default()
+                .image_view(self.smap.view)
+                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } });
+            dev.cmd_begin_rendering(cmd, &vk::RenderingInfo::default().render_area(area).layer_count(1).depth_attachment(&depth));
+            dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.smap_pipeline);
+            dev.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: size as f32, height: size as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            dev.cmd_set_scissor(cmd, 0, &[area]);
+            let info = |view| [vk::DescriptorImageInfo::default().sampler(self.sampler).image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let (i0, i1) = (info(self.array.view), info(self.alpha.view));
+            let ty = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
+            let writes = [
+                vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(ty).image_info(&i0),
+                vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(ty).image_info(&i1),
+            ];
+            v.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.smap_layout, 0, &writes);
+            dev.cmd_push_constants(cmd, self.smap_layout, vk::ShaderStageFlags::VERTEX, 0, &push);
+            dev.cmd_bind_vertex_buffers(cmd, 0, &[ring], &[at]);
+            dev.cmd_draw(cmd, (casters.len() / VERTEX) as u32, 1, 0, 0);
+            dev.cmd_end_rendering(cmd);
+        }
+        v.transition(&self.smap, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        true
+    }
+
     /// Draws a batch.
     pub(super) fn draw(&mut self, v: &mut Vkr, d: &Draw, batch: &[u32]) {
         let Some(t) = &self.target else { return };
@@ -589,21 +746,7 @@ impl Gpu {
                 Err(e) => super::log!("error: vulkan: {e}"),
             }
         }
-        // the vertices into this picture's ring (begun first: the ring was free when its fence was)
-        v.cmd();
-        let bytes = unsafe { std::slice::from_raw_parts(batch.as_ptr() as *const u8, batch.len() * 4) };
-        if self.ring_at.0 != v.pictures {
-            self.ring_at = (v.pictures, 0);
-        }
-        let at = self.ring_at.1;
-        if at + bytes.len() as u64 > RING {
-            super::log!("warn: vulkan: Glide's vertex ring is full this picture");
-            return;
-        }
-        let ring = &self.ring[(v.pictures & 1) as usize];
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ring.ptr.add(at as usize), bytes.len()) };
-        self.ring_at.1 = (at + bytes.len() as u64).next_multiple_of(4 * VERTEX as u64);
-        let ring = ring.buf;
+        let Some((ring, at)) = self.ring_put(v, batch) else { return };
         let key = |depth| Key {
             blend: if depth == 2 { None } else { d.blend },
             gmode: attached.then_some(d.gmode),
@@ -739,9 +882,31 @@ impl Gpu {
             v.trash(Trash::Buf(b));
         }
         v.trash(Trash::Sampler(self.sampler));
+        v.trash(Trash::Sampler(self.smap_sampler));
+        v.trash(Trash::Pipeline(self.smap_pipeline));
+        v.trash(Trash::Img(std::mem::replace(&mut self.smap, dummy())));
         // (the layouts are few and small: kept)
-        let _ = self.set_layout;
+        let _ = (self.set_layout, self.smap_layout);
     }
+}
+
+/// The batched vertices' layout (`VERTEX` words each; as `glide::vertex_layout` for OpenGL).
+fn vertex_input() -> ([vk::VertexInputBindingDescription; 1], [vk::VertexInputAttributeDescription; 8]) {
+    let vb = [vk::VertexInputBindingDescription::default().binding(0).stride(4 * VERTEX as u32).input_rate(vk::VertexInputRate::VERTEX)];
+    let a = |location, format, offset| vk::VertexInputAttributeDescription::default().location(location).binding(0).format(format).offset(offset);
+    let f2 = vk::Format::R32G32_SFLOAT;
+    let f4 = vk::Format::R32G32B32A32_SFLOAT;
+    let attrs = [
+        a(0, f2, 0),
+        a(1, f4, 8),
+        a(2, f2, 24),
+        a(3, f4, 32),
+        a(4, vk::Format::R32G32B32A32_UINT, 48),
+        a(5, f4, 64),
+        a(6, vk::Format::R32_SFLOAT, 80),
+        a(7, vk::Format::R32_UINT, 84),
+    ];
+    (vb, attrs)
 }
 
 fn dummy_buf() -> Buf {

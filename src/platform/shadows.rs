@@ -805,6 +805,72 @@ void main() {
 }
 "#;
 
+/// Where a view's shadow map lies: the sun's axes in view space (right, up, away from the sun),
+/// the box drawn (x0, y0, x1, y1), the depth range and the map's texels a side.
+pub struct Fit {
+    pub axes: [[f32; 3]; 3],
+    pub rect: [f32; 4],
+    pub depth: [f32; 2],
+    pub size: i32,
+}
+
+/// The map for the casters (`glide`'s batched vertices, triangles; x, y in `space` units) seen
+/// from the sun of `next`; `target` the picture's size in pixels. None: nothing casts. For
+/// either renderer (view space with y up, as OpenGL's passes have it).
+pub fn fit(casters: &[u32], next: &NextView, target: (u32, u32), space: (f32, f32)) -> Option<Fit> {
+    use super::glide::VERTEX;
+    let (tw, th) = (target.0 as f32, target.1 as f32);
+    let focal = 4096.0 * th / 1920.0;
+    // the sun's axes: away from it, and two across (fixed in the world)
+    let (az, [ax, ay], origin) = (next.sun.map(|c| -c), next.axes, next.origin);
+    // the map spans what is seen (the casters' corners on the screen: the receivers; a caster
+    // beside that span along the sun's rays cannot shade it), its depth every caster nearer
+    // than `far` (those before the receivers)
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let (mut slo, mut shi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    let far = far();
+    for v in casters.chunks_exact(VERTEX) {
+        let (x, y, z) = (f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[20]));
+        if z > far {
+            continue;
+        }
+        let q = (x / space.0 * tw, th - y / space.1 * th);
+        let p = [(q.0 - 0.5 * tw) * z / focal, (q.1 - 0.5 * th) * z / focal, z];
+        let l = [dot(p, ax), dot(p, ay), dot(p, az)];
+        for i in 0..3 {
+            lo[i] = lo[i].min(l[i]);
+            hi[i] = hi[i].max(l[i]);
+        }
+        if (0.0..=tw).contains(&q.0) && (0.0..=th).contains(&q.1) {
+            for i in 0..2 {
+                slo[i] = slo[i].min(l[i]);
+                shi[i] = shi[i].max(l[i]);
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return None;
+    }
+    if slo[0] > shi[0] {
+        (slo, shi) = ([lo[0], lo[1]], [hi[0], hi[1]]);
+    }
+    let size = look().size;
+    // a square in steps of 2^(1/4) (a span changing by a little leaves the texels as they
+    // are), its corner on whole texels of a grid fixed in the world (the view's translation
+    // taken out, the axes fixed in the world): edges do not crawl while the camera moves or
+    // turns
+    let span = ((shi[0] - slo[0]).max(shi[1] - slo[1]) * 1.02).max(64.0);
+    let side = 2f32.powf((span.log2() * 4.0).ceil() / 4.0);
+    let texel = side / size as f32;
+    let o = [dot(origin, ax), dot(origin, ay)];
+    let corner = |i: usize| ((0.5 * (slo[i] + shi[i] - side) - o[i]) / texel).floor() * texel + o[i];
+    let (x0, y0) = (corner(0), corner(1));
+    let rect = [x0, y0, x0 + side, y0 + side];
+    let pad = (hi[2] - lo[2]).max(1.0) * 0.01;
+    let depth = [lo[2] - pad, hi[2] + pad];
+    Some(Fit { axes: [ax, ay, az], rect, depth, size })
+}
+
 /// The shadow map: its program, vertex array and buffer, depth texture and framebuffer. Made
 /// and used on the game's thread.
 pub struct ShadowMap {
@@ -875,61 +941,15 @@ impl ShadowMap {
     /// `textures` the texture arrays (colour, alpha). None: nothing casts.
     pub fn render(&mut self, gl: &glow::Context, casters: &[u32], next: &NextView, target: (u32, u32), space: (f32, f32), textures: (glow::Texture, glow::Texture)) -> Option<View> {
         use super::glide::VERTEX;
+        let Fit { axes: [ax, ay, az], rect, depth, size } = fit(casters, next, target, space)?;
         let (tw, th) = (target.0 as f32, target.1 as f32);
         let focal = 4096.0 * th / 1920.0;
-        // the sun's axes: away from it, and two across (fixed in the world)
-        let (az, [ax, ay], origin) = (next.sun.map(|c| -c), next.axes, next.origin);
-        // the map spans what is seen (the casters' corners on the screen: the receivers; a caster
-        // beside that span along the sun's rays cannot shade it), its depth every caster nearer
-        // than `far` (those before the receivers)
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        let (mut slo, mut shi) = ([f32::MAX; 2], [f32::MIN; 2]);
-        let far = far();
-        for v in casters.chunks_exact(VERTEX) {
-            let (x, y, z) = (f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[20]));
-            if z > far {
-                continue;
-            }
-            let q = (x / space.0 * tw, th - y / space.1 * th);
-            let p = [(q.0 - 0.5 * tw) * z / focal, (q.1 - 0.5 * th) * z / focal, z];
-            let l = [dot(p, ax), dot(p, ay), dot(p, az)];
-            for i in 0..3 {
-                lo[i] = lo[i].min(l[i]);
-                hi[i] = hi[i].max(l[i]);
-            }
-            if (0.0..=tw).contains(&q.0) && (0.0..=th).contains(&q.1) {
-                for i in 0..2 {
-                    slo[i] = slo[i].min(l[i]);
-                    shi[i] = shi[i].max(l[i]);
-                }
-            }
-        }
-        if lo[0] > hi[0] {
-            return None;
-        }
-        if slo[0] > shi[0] {
-            (slo, shi) = ([lo[0], lo[1]], [hi[0], hi[1]]);
-        }
-        let size = look().size;
         if size != self.size {
             self.size = size;
             unsafe { gl.bind_texture(glow::TEXTURE_2D, Some(self.tex)) };
             storage(gl, size);
             unsafe { gl.bind_texture(glow::TEXTURE_2D, None) };
         }
-        // a square in steps of 2^(1/4) (a span changing by a little leaves the texels as they
-        // are), its corner on whole texels of a grid fixed in the world (the view's translation
-        // taken out, the axes fixed in the world): edges do not crawl while the camera moves or
-        // turns
-        let span = ((shi[0] - slo[0]).max(shi[1] - slo[1]) * 1.02).max(64.0);
-        let side = 2f32.powf((span.log2() * 4.0).ceil() / 4.0);
-        let texel = side / size as f32;
-        let o = [dot(origin, ax), dot(origin, ay)];
-        let corner = |i: usize| ((0.5 * (slo[i] + shi[i] - side) - o[i]) / texel).floor() * texel + o[i];
-        let (x0, y0) = (corner(0), corner(1));
-        let rect = [x0, y0, x0 + side, y0 + side];
-        let pad = (hi[2] - lo[2]).max(1.0) * 0.01;
-        let depth = [lo[2] - pad, hi[2] + pad];
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             gl.viewport(0, 0, size, size);

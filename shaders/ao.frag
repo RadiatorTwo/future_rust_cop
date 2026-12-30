@@ -1,19 +1,27 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// The AO (r) and the screen-space sun's light (g) at half resolution (ao.rs's AO_FS; the shadow
-// map's sun not yet).
+// The AO (r) and the sun's light (g) at half resolution (ao.rs's AO_FS): the screen-space sun,
+// or the shadow map's at its Low quality (blurred with the AO).
+// glslc -O shaders/ao.frag -o shaders/ao_frag.spv; with -DMS: shaders/ao_ms_frag.spv
 layout(push_constant) uniform PC {
     ivec2 size;
     float focal;
     float radius;
     float max_px;
     int use_ao;
-    int sun_mode;   // the sun's shadow here: 0 none, 1 screen-space
+    int sun_mode;   // the sun's shadow here: 0 none, 1 screen-space, 2 the map (sun_map.glsl)
     float sun_len;
     vec4 sun;       // toward the sun, view space (y down), w: the shadow's strength
     float step_h;
+    layout(offset = 52) int staps;
+    layout(offset = 56) vec2 sdepth;
+    layout(offset = 64) vec4 sx;
+    layout(offset = 80) vec4 sy;
+    layout(offset = 96) vec4 sz;
+    layout(offset = 112) vec4 srect;
 } pc;
 #include "post_common.glsl"
+#include "sun_map.glsl"
 layout(set = 0, binding = 3) uniform sampler2D near_z;
 layout(location = 0) out vec4 o;
 const int SAMPLES = 12;
@@ -24,7 +32,8 @@ void main() {
     vec3 p = P(vec2(q), z);
     vec3 n = N(q, z, p, 2);
     float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    float lit = pc.sun_mode == 1 ? 1.0 - pc.sun.w * shadow(p, n, pc.sun.xyz, pc.sun_len, ign, 16, 0.6) : 1.0;
+    float lit = pc.sun_mode == 1 ? 1.0 - pc.sun.w * shadow(p, n, pc.sun.xyz, pc.sun_len, ign, 16, 0.6)
+              : pc.sun_mode == 2 ? 1.0 - pc.sun.w * sun_shadow(p, n) : 1.0;
     float rpx = min(pc.radius * pc.focal / z, pc.max_px);
     if (pc.use_ao == 0 || rpx < 2.0) { o = vec4(1.0, lit, 0.0, 1.0); return; }
     float a = 6.2831853 * ign;

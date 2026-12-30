@@ -1,15 +1,24 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// The picture times the AO and the sun's light (ao.rs's APPLY_FS; the shadow map's and the
-// rays' sun not yet).
+// The picture times the AO and the sun's light (ao.rs's APPLY_FS): the half-resolution pass's,
+// and the shadow map's looked up for every pixel (the rays' sun not yet).
+// glslc -O shaders/ao_apply.frag -o shaders/ao_apply_frag.spv; with -DMS: shaders/ao_apply_ms_frag.spv
 layout(push_constant) uniform PC {
     ivec2 size;
     float focal;
     float strength;
     int show;       // 0 the AO as a factor, 1 the depth, 2 the AO alone
     int use_half;   // the half-resolution pass ran
+    int use_sun;    // the sun's shadow per pixel: 1 the map (sun_map.glsl)
+    int staps;
+    vec4 sx;
+    vec4 sy;
+    vec4 sz;        // w: the shadow's strength
+    vec4 srect;
+    vec2 sdepth;
 } pc;
 #include "post_common.glsl"
+#include "sun_map.glsl"
 layout(set = 0, binding = 1) uniform sampler2D ao;
 layout(location = 0) out vec4 o;
 void main() {
@@ -52,6 +61,11 @@ void main() {
             if (best >= 1e29) a = vec2(1.0);
         }
         v = a.r * a.g;
+    }
+    if (z > 0.0 && pc.use_sun != 0) {
+        vec3 p = P(vec2(q), z);
+        vec3 n = N(q, z, p, 1);
+        v *= 1.0 - pc.sz.w * sun_shadow(p, n);
     }
     if (pc.show == 2) { o = vec4(vec3(v), 1.0); return; }
     o = vec4(vec3(mix(1.0, v, pc.strength * (1.0 - clamp(g.g, 0.0, 1.0)))), 1.0);

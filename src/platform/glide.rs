@@ -2229,36 +2229,50 @@ pub fn post_3d() {
         })
         .is_none()
         {
-            // the Vulkan renderer: no passes yet (PLAN-RTX.md step 6)
+            // the Vulkan renderer: the passes ported so far (PLAN-RTX.md step 6)
             super::window::with_vkr(|v| {
+                use super::shadows::Mode;
+                use super::vglide::Sun;
                 g.flush(&mut Ctx::Vk(v));
                 let lights = std::mem::take(&mut g.lights);
                 let merged = super::lights::merged(&lights, g.target);
                 g.heat_sources.clear();
-                g.casters.clear();
+                // (emptied, its storage kept)
+                let mut casters = std::mem::take(&mut g.casters);
                 let clip = g.scissor_box(g.state.clip);
                 let has_depth = g.has_depth();
-                let Back::Vk(b) = &mut g.back else { return };
-                if has_depth {
-                    // the sun's shadow: screen-space so far (the map and the rays not yet)
+                let (target, space) = (g.target, (g.space.0 as f32, g.space.1 as f32));
+                if let (Back::Vk(b), true) = (&mut g.back, has_depth) {
+                    // the sun's shadow: screen-space, or the shadow map of this view's casters
+                    // (the rays not yet: the map stands in for them)
                     let next = super::shadows::next_view();
-                    let sun = (super::shadows::mode() == super::shadows::Mode::ScreenSpace).then_some(next.sun);
+                    let map = match super::shadows::map() {
+                        true => super::shadows::fit(&casters, &next, target, space).filter(|f| b.shadow_map(v, &casters, f, space)),
+                        false => None,
+                    };
+                    let sun = match (super::shadows::mode(), map) {
+                        (Mode::ScreenSpace, _) => Sun::Ray(next.sun),
+                        (Mode::Map | Mode::Rays, Some(f)) => Sun::Map(f),
+                        _ => Sun::None,
+                    };
                     let ao = super::ao::enabled() && super::ao::debug_view() != 4;
-                    if ao || sun.is_some() {
+                    if ao || !matches!(sun, Sun::None) {
                         let show = match super::ao::debug_view() {
                             4 => 2,
                             v => v,
                         };
-                        b.ao(v, clip, ao, sun, show);
+                        b.ao(v, clip, ao, &sun, show);
                     }
                     if super::lights::enabled() {
                         b.lights(v, clip, &merged);
                     }
                 }
                 // last: the picture back into 0..1 (the HUD follows unmapped)
-                if g.target_hdr {
+                if let (Back::Vk(b), true) = (&mut g.back, g.target_hdr) {
                     b.tonemap(v, clip, super::tonemap::curve());
                 }
+                casters.clear();
+                g.casters = casters;
             });
         }
     });

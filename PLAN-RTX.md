@@ -359,8 +359,18 @@ Order:
       picture), "Vulkan" in Preferences' Renderer list (REG_DWORD `Vulkan`), tone mapping, AO
       with the screen-space sun, the dynamic lights (their places in a 32x2 RGBA32F texture;
       the march for their shadows). Vulkan's view space has y down: the CPU flips the sun's and
-      the lights' y. Open: the shadow map, the rays (sun, lights' bits, RT AO), lit smoke, heat,
-      bloom, motion vectors, scene overlay, DLSS.
+      the lights' y.
+      The shadow map (2026-12-31, made again: the first port of 2026-11-23 was never pushed and
+      is lost, as the rays' port of that day): `shadows::fit` places the map for either
+      renderer, `Gpu::shadow_map` draws the casters from the vertex ring into a D32F image
+      (`shaders/shadow.*`), `shaders/sun_map.glsl` looks it up in the AO's passes (half
+      resolution at Low, else per pixel; a comparing sampler). Against GL: mean difference
+      0.20 (Ultra) / 0.12 (Low) of 255, validation clean. Frame rate at the first mission's
+      start, 1280x960, MSAA 4, unlimited: without shadows GL ~1150, Vulkan ~1450; with the map
+      GL ~500...540, Vulkan ~460...500, the same at 1024 and 4096 texels: the map's cost is on
+      the CPU (casters, the ring), not in drawing it.
+      Open: the rays (sun, lights' bits, RT AO; again), lit smoke, heat, bloom, motion vectors,
+      scene overlay, DLSS.
 - [ ] 4. Vulkan the default; GL, glutin, glow and the interop removed; the Linux splash
       drawn without GL. Linux tested in the CachyOS VM (does VMware's driver have Vulkan 1.3?).
 
