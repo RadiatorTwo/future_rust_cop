@@ -24,6 +24,9 @@ pub enum Sun {
     Ray([f32; 3]),
     /// the view's shadow map, drawn by `Gpu::shadow_map`
     Map(super::shadows::Fit),
+    /// traced by rays (`Gpu::sun_rays` ran for the view): toward the sun in view space (y up, as
+    /// GL's), and whether the rays' image holds the AO too (`ao::traced`)
+    Traced([f32; 3], bool),
 }
 
 /// The vertex ring of a picture in flight.
@@ -90,6 +93,13 @@ pub struct Gpu {
     smap_pipeline: vk::Pipeline,
     smap: Img,
     smap_sampler: vk::Sampler,
+    /// the rays (`sun_rays`): the scene's acceleration structures and shaders, made at the first
+    /// view traced
+    rt: Option<super::raytrace::Rt>,
+    /// the rays' image, as large as the target: R the view's depth, G and B what the rays found
+    rays: Option<Img>,
+    /// the picture whose views were traced last, and how many of them
+    rays_at: (u64, usize),
 }
 
 /// GL's blend factor as Vulkan's.
@@ -121,6 +131,8 @@ const SMAP_PUSH: u32 = 88;
 
 impl Gpu {
     pub fn open(v: &mut Vkr) -> Result<Gpu, String> {
+        // "Ray Traced" shadows: on a device with ray queries (else the shadow map)
+        super::shadows::set_rays_ready(v.ray_query);
         unsafe {
             let d = &v.device;
             let bindings: Vec<_> = (0..3)
@@ -204,6 +216,9 @@ impl Gpu {
                 smap_pipeline,
                 smap,
                 smap_sampler,
+                rt: None,
+                rays: None,
+                rays_at: (u64::MAX, 0),
             })
         }
     }
@@ -422,6 +437,72 @@ impl Gpu {
 
     /// The AO and the sun's shadow over the view's box (GL's, from below), as `ao::Ssao::run`
     /// (`sun`: screen-space or the shadow map just drawn; `show` as its last pass takes it).
+    /// A view's rays (`raytrace.rs`; as `vk::Vk::sun_rays` for OpenGL, but in this picture's
+    /// commands, nothing waited for): its depth into the rays' image, then the scene of `frame`
+    /// built and the rays toward the sun (`sun`, view space, y up as GL's) and `lights`
+    /// (`lights::casters`) shot, with `ao` the AO's too. True: the image is ready for `ao`
+    /// (`Sun::Traced`) and `lights`.
+    pub fn sun_rays(&mut self, v: &mut Vkr, frame: &super::scene::Frame, sun: [f32; 3], lights: &[[f32; 4]], ao: bool) -> bool {
+        use super::raytrace::{Rt, SUN_SLOTS};
+        use super::vpost::{Blend, Frag, words};
+        const FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
+        let Gpu { target, post, rt, rays, rays_at, .. } = self;
+        let Some(t) = target else { return false };
+        let Some((g, _)) = &t.gbuf else { return false };
+        if !v.ray_query {
+            return false;
+        }
+        // what the CPU writes for the rays is read when the picture's commands run: a set of
+        // buffers for each view of each picture in flight
+        if rays_at.0 != v.pictures {
+            *rays_at = (v.pictures, 0);
+        }
+        let per_picture = SUN_SLOTS / 2;
+        if rays_at.1 >= per_picture {
+            return false;
+        }
+        let slot = v.picture_slot() * per_picture + rays_at.1;
+        rays_at.1 += 1;
+        let (w, h) = (t.w, t.h);
+        let mut run = |v: &mut Vkr| -> Result<(), String> {
+            if rt.is_none() {
+                *rt = Some(Rt::new(&v.instance, &v.device, v.phys)?);
+            }
+            if rays.as_ref().is_none_or(|i| (i.w, i.h) != (w, h)) {
+                let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED;
+                let i = v.image(w, h, FORMAT, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?;
+                if let Some(old) = rays.replace(i) {
+                    v.trash(Trash::Img(old));
+                }
+            }
+            let img = rays.as_ref().unwrap();
+            // the depth into R
+            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let p = post.pipeline(v, Frag::RtDepth(t.samples > 1), FORMAT, 1, Blend::None)?;
+            let all = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
+            let focal = 4096.0 * h as f32 / 1920.0;
+            post.draw(v, p, img, all, &[(0, g.view, v.nearest)], &words(&[w, h, focal.to_bits()]));
+            v.end_rendering();
+            // the rays write beside it
+            v.transition(img, vk::ImageLayout::GENERAL);
+            let cmd = v.cmd();
+            let rt = rt.as_mut().unwrap();
+            rt.picture(v.pictures);
+            rt.shadow(cmd, img.view, w, h, frame, sun, lights, ao, slot, true)?;
+            v.transition(img, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            Ok(())
+        };
+        match run(v) {
+            Ok(()) => true,
+            Err(e) => {
+                // (what was recorded stays in the picture's commands: its objects are kept)
+                super::log!("error: vulkan: sun's rays: {e}");
+                super::shadows::set_rays_ready(false);
+                false
+            }
+        }
+    }
+
     pub fn ao(&mut self, v: &mut Vkr, clip: [i32; 4], ao: bool, sun: &Sun, show: i32) {
         use super::vpost::{Blend, Frag, words};
         let Some(t) = &self.target else { return };
@@ -455,6 +536,11 @@ impl Gpu {
                 v.transition(i, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
             }
         }
+        // the AO by rays: in the last pass, not at half resolution
+        let rtao = matches!(sun, Sun::Traced(_, true));
+        let ao = ao && !rtao;
+        // the rays' image; without rays an image that is there, for the binding
+        let rmask = (4, self.rays.as_ref().filter(|_| matches!(sun, Sun::Traced(..))).map_or(half[0].view, |i| i.view), v.nearest);
         let ms = t.samples > 1;
         let drawn = t.ms.as_ref().unwrap_or(&t.colour);
         let focal = 4096.0 * h as f32 / 1920.0;
@@ -467,8 +553,9 @@ impl Gpu {
             Sun::Ray(_) => (1u32, false),
             Sun::Map(_) if !look.full => (2, false),
             Sun::Map(_) => (0, true),
-            Sun::None => (0, false),
+            Sun::Traced(..) | Sun::None => (0, false),
         };
+        let use_sun = if matches!(sun, Sun::Traced(..)) { 2 } else { sun_full as u32 };
         let half_pass = ao || sun_half != 0;
         let sun_k = super::shadows::sun_strength();
         // the map's values for a pass: the axes (y flipped: view space here has y down) with the
@@ -528,10 +615,13 @@ impl Gpu {
             // the picture times the AO and the sun's shadow
             let blend = if show == 0 { Blend::Multiply } else { Blend::None };
             let p = post.pipeline(v, Frag::AoApply(ms), drawn.format, t.samples, blend)?;
-            let mut push = vec![w, h, focal.to_bits(), super::ao::STRENGTH.to_bits(), show as u32, half_pass as u32, sun_full as u32, look.taps as u32];
+            let mut push = vec![w, h, focal.to_bits(), super::ao::STRENGTH.to_bits(), show as u32, half_pass as u32, use_sun, look.taps as u32];
             push.extend(map(sun_k));
             push.extend(sdepth);
-            post.draw(v, p, drawn, r, &[depth, (1, half[0].view, v.nearest), smap], &words(&push));
+            // the rays': toward the sun (y flipped) and the shadow's strength
+            let d = if let Sun::Traced(d, _) = sun { *d } else { [0.0, 1.0, 0.0] };
+            push.extend([rtao as u32, 0, d[0].to_bits(), (-d[1]).to_bits(), d[2].to_bits(), sun_k.to_bits()]);
+            post.draw(v, p, drawn, r, &[depth, (1, half[0].view, v.nearest), smap, rmask], &words(&push));
             Ok(())
         };
         if let Err(e) = run(v) {
@@ -540,8 +630,9 @@ impl Gpu {
     }
 
     /// The dynamic lights over the view's box (GL's, from below), as `lights::Lighting::run`:
-    /// `merged` as `lights::merged` gives them (view space, y up as GL's).
-    pub fn lights(&mut self, v: &mut Vkr, clip: [i32; 4], merged: &[super::lights::Merged]) {
+    /// `merged` as `lights::merged` gives them (view space, y up as GL's); `traced`: the first
+    /// lights' shadows are the bits in the rays' image (`sun_rays` ran for the view with them).
+    pub fn lights(&mut self, v: &mut Vkr, clip: [i32; 4], merged: &[super::lights::Merged], traced: bool) {
         use super::vpost::{Blend, Frag, words};
         let show = super::ao::debug_view();
         if merged.is_empty() && show != 3 || matches!(show, 1 | 2 | 4) {
@@ -575,8 +666,10 @@ impl Gpu {
         let drawn = t.ms.as_ref().unwrap_or(&t.colour);
         let focal = 4096.0 * t.h as f32 / 1920.0;
         let shadowed = if super::shadows::enabled() { super::lights::SHADOWED } else { 0 };
-        let push = |added: f32| words(&[t.w, t.h, focal.to_bits(), n as u32, super::lights::STRENGTH.to_bits(), show as u32, added.to_bits(), shadowed as u32]);
-        let inputs = [(0, g.view, v.nearest), (5, tex.view, v.nearest)];
+        let traced = self.rays.as_ref().filter(|_| traced);
+        let push = |added: f32| words(&[t.w, t.h, focal.to_bits(), n as u32, super::lights::STRENGTH.to_bits(), show as u32, added.to_bits(), shadowed as u32, traced.is_some() as u32]);
+        // (without the rays' image one that is there, for the binding)
+        let inputs = [(0, g.view, v.nearest), (5, tex.view, v.nearest), (4, traced.map_or(tex.view, |i| i.view), v.nearest)];
         let post = &mut self.post;
         let mut run = |v: &mut Vkr| -> Result<(), String> {
             if show == 0 {

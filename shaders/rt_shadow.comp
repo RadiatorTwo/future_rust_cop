@@ -25,7 +25,8 @@ layout(push_constant) uniform View {
     // camera space to world space (columns), the camera's place (model units)
     mat4 axes;
     vec4 origin;
-    // x focal length in pixels, y widescreen's x scale
+    // x focal length in pixels, y widescreen's x scale, z not 0: the image's first row is the
+    // picture's top (the Vulkan renderer's own images; GL's first row is the bottom)
     vec4 lens;
     // toward the sun in camera space (unscaled x)
     vec4 sun;
@@ -59,9 +60,14 @@ bool blocked(vec3 o, vec3 d, float far) {
     return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-// camera space (unscaled x) of pixel q at depth z (GL's first row is the bottom: y up)
-vec3 C(ivec2 q, float z) {
+// pixel q at depth z on the camera's plane there, y up
+vec2 S(ivec2 q, float z) {
     vec2 s = (vec2(q) + 0.5 - vec2(imageSize(gbuf)) * 0.5) * z / v.lens.x;
+    return v.lens.z != 0.0 ? vec2(s.x, -s.y) : s;
+}
+// camera space (unscaled x) of pixel q at depth z
+vec3 C(ivec2 q, float z) {
+    vec2 s = S(q, z);
     return vec3(s.x / v.lens.y, s.y, z);
 }
 float Z(ivec2 q) {
@@ -106,8 +112,7 @@ void main() {
     float z = imageLoad(gbuf, q).r;
     float shade = 0.0, open = 1.0;
     if (z > 0.0) {
-        // GL's first row is the bottom: camera space has y up
-        vec2 s = (vec2(q) + 0.5 - vec2(size) * 0.5) * z / v.lens.x;
+        vec2 s = S(q, z);
         vec3 c = vec3(s.x / v.lens.y, s.y, z);
         vec3 p = mat3(v.axes) * c + v.origin.xyz;
         // a little toward the camera and off the surface along its normal: our triangles lie

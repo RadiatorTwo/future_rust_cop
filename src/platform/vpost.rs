@@ -20,6 +20,8 @@ pub enum Frag {
     AoBlur(bool),
     AoApply(bool),
     Lights(bool),
+    /// the depth into the rays' image (`vglide::Gpu::sun_rays`)
+    RtDepth(bool),
 }
 
 impl Frag {
@@ -36,6 +38,8 @@ impl Frag {
             Frag::AoApply(true) => include_bytes!("../../shaders/ao_apply_ms_frag.spv"),
             Frag::Lights(false) => include_bytes!("../../shaders/lights_frag.spv"),
             Frag::Lights(true) => include_bytes!("../../shaders/lights_ms_frag.spv"),
+            Frag::RtDepth(false) => include_bytes!("../../shaders/rt_depth_frag.spv"),
+            Frag::RtDepth(true) => include_bytes!("../../shaders/rt_depth_ms_frag.spv"),
         }
     }
 }

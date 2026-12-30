@@ -159,6 +159,8 @@ pub struct Vkr {
     shown: Shown,
     /// FCOP_SHOT's read back
     readback: Option<Buf>,
+    /// the device traces rays (acceleration structures and ray queries are on: `raytrace.rs`)
+    pub ray_query: bool,
 }
 
 impl Vkr {
@@ -360,6 +362,7 @@ impl Vkr {
                 stats: None,
                 shown: Shown::Frame,
                 readback: None,
+                ray_query: rt,
             };
             let size = win.inner_size();
             v.build_swapchain(size.width, size.height)?;
@@ -469,6 +472,12 @@ impl Vkr {
             }
         }
         f.cmd
+    }
+
+    /// Which of the two pictures in flight is being recorded (0 or 1): what its commands
+    /// read may be written when this one's number comes again.
+    pub fn picture_slot(&self) -> usize {
+        self.cur
     }
 
     /// Rendering into these attachments (begun when another or none is active; contents kept).

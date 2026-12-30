@@ -645,34 +645,7 @@ void main() { color = tint; }
 /// pixels, `k` widescreen's x scale), then forgotten.
 pub fn overlay(gl: &glow::Context, fbo: glow::Framebuffer, w: u32, h: u32, k: f32) {
     use glow::HasContext;
-    let instances = PICTURE.with_borrow_mut(std::mem::take);
-    let camera = VIEW_CAMERA.take();
-    if super::motion::wanted() {
-        MOTION_DRAWN.set(instances.clone());
-    }
-    if rays() {
-        let drawn = DRAWN.with_borrow_mut(std::mem::take);
-        let projected: Vec<(u32, Block)> = BLOCKS.with_borrow_mut(std::mem::take).into_iter().collect();
-        TILES.with_borrow_mut(|t| t.clear());
-        if let Some(camera) = camera {
-            // the whole level: every map block, the objects and actors not drawn (by their records)
-            let blocks = match MAP_FRAME.get() {
-                Some(f) => level_blocks(&f),
-                None => projected,
-            };
-            let mut models = instances;
-            let drawn_count = models.len();
-            models.extend(level_objects(&drawn));
-            if log_on() {
-                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 1000 == 0 {
-                    super::log!("scene: frame of {} blocks, {drawn_count} drawn instances, {} more objects and actors", blocks.len(), models.len() - drawn_count);
-                }
-            }
-            LAST.set(Some(Frame { camera, k, models, blocks, generation: GENERATION.get(), pages: PAGES.with_borrow(|p| p.clone()) }));
-        }
-        return;
-    }
+    let Some((instances, camera)) = collect(k) else { return };
     let Some((c, cp)) = camera.filter(|_| overlay_on()) else {
         BLOCKS.with_borrow_mut(|b| b.clear());
         TILES.with_borrow_mut(|t| t.clear());
@@ -760,6 +733,51 @@ pub fn overlay(gl: &glow::Context, fbo: glow::Framebuffer, w: u32, h: u32, k: f3
             gl.draw_arrays(glow::LINES, ground_from as i32, (lines.len() - ground_from) as i32);
         }
     });
+}
+
+/// As `overlay` where it is not drawn (the Vulkan renderer): the view's scene kept for the
+/// rays and the motion vectors, the rest forgotten.
+pub fn collect_view(k: f32) {
+    if collect(k).is_some() {
+        BLOCKS.with_borrow_mut(|b| b.clear());
+        TILES.with_borrow_mut(|t| t.clear());
+    }
+}
+
+/// The view's instances and camera, taken (`k` widescreen's x scale): kept for the motion
+/// vectors (`take_drawn`), and with the rays on as the frame they trace (`take_frame`: nothing
+/// is given back then). Needs no renderer.
+#[allow(clippy::type_complexity)]
+fn collect(k: f32) -> Option<(Vec<Instance>, Option<([f64; 9], [f64; 3])>)> {
+    let instances = PICTURE.with_borrow_mut(std::mem::take);
+    let camera = VIEW_CAMERA.take();
+    if super::motion::wanted() {
+        MOTION_DRAWN.set(instances.clone());
+    }
+    if rays() {
+        let drawn = DRAWN.with_borrow_mut(std::mem::take);
+        let projected: Vec<(u32, Block)> = BLOCKS.with_borrow_mut(std::mem::take).into_iter().collect();
+        TILES.with_borrow_mut(|t| t.clear());
+        if let Some(camera) = camera {
+            // the whole level: every map block, the objects and actors not drawn (by their records)
+            let blocks = match MAP_FRAME.get() {
+                Some(f) => level_blocks(&f),
+                None => projected,
+            };
+            let mut models = instances;
+            let drawn_count = models.len();
+            models.extend(level_objects(&drawn));
+            if log_on() {
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 1000 == 0 {
+                    super::log!("scene: frame of {} blocks, {drawn_count} drawn instances, {} more objects and actors", blocks.len(), models.len() - drawn_count);
+                }
+            }
+            LAST.set(Some(Frame { camera, k, models, blocks, generation: GENERATION.get(), pages: PAGES.with_borrow(|p| p.clone()) }));
+        }
+        return None;
+    }
+    Some((instances, camera))
 }
 
 #[cfg(test)]

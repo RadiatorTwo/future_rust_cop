@@ -2234,6 +2234,8 @@ pub fn post_3d() {
                 use super::shadows::Mode;
                 use super::vglide::Sun;
                 g.flush(&mut Ctx::Vk(v));
+                // the view's scene for the rays (`scene::overlay` without its lines)
+                super::scene::collect_view(super::wide::k());
                 let lights = std::mem::take(&mut g.lights);
                 let merged = super::lights::merged(&lights, g.target);
                 g.heat_sources.clear();
@@ -2243,15 +2245,21 @@ pub fn post_3d() {
                 let has_depth = g.has_depth();
                 let (target, space) = (g.target, (g.space.0 as f32, g.space.1 as f32));
                 if let (Back::Vk(b), true) = (&mut g.back, has_depth) {
-                    // the sun's shadow: screen-space, or the shadow map of this view's casters
-                    // (the rays not yet: the map stands in for them)
+                    // the sun's shadow: screen-space, the shadow map of this view's casters, or
+                    // rays against the view's scene (the strongest lights' rays go with the sun's)
                     let next = super::shadows::next_view();
                     let map = match super::shadows::map() {
                         true => super::shadows::fit(&casters, &next, target, space).filter(|f| b.shadow_map(v, &casters, f, space)),
                         false => None,
                     };
+                    let rt_lights = super::lights::casters(&merged);
+                    let rays = super::shadows::mode() == Mode::Rays
+                        && super::shadows::rays_ready()
+                        && super::scene::take_frame().is_some_and(|frame| b.sun_rays(v, &frame, next.sun, &rt_lights, super::ao::traced()));
                     let sun = match (super::shadows::mode(), map) {
                         (Mode::ScreenSpace, _) => Sun::Ray(next.sun),
+                        (Mode::Rays, _) if rays => Sun::Traced(next.sun, super::ao::traced()),
+                        // (ray traced chosen on a device without rays: the map)
                         (Mode::Map | Mode::Rays, Some(f)) => Sun::Map(f),
                         _ => Sun::None,
                     };
@@ -2264,7 +2272,7 @@ pub fn post_3d() {
                         b.ao(v, clip, ao, &sun, show);
                     }
                     if super::lights::enabled() {
-                        b.lights(v, clip, &merged);
+                        b.lights(v, clip, &merged, rays && !rt_lights.is_empty());
                     }
                 }
                 // last: the picture back into 0..1 (the HUD follows unmapped)

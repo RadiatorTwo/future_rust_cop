@@ -884,7 +884,7 @@ impl Vk {
             let compute = vk::PipelineStageFlags::COMPUTE_SHADER;
             let rw = vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE;
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, compute, vk::DependencyFlags::empty(), &[], &[], &own(vk::AccessFlags::empty(), rw, vk::QUEUE_FAMILY_EXTERNAL, self.family));
-            let traced = self.rt.as_mut().unwrap().shadow(cmd, view, w, h, frame, sun, lights, ao);
+            let traced = self.rt.as_mut().unwrap().shadow(cmd, view, w, h, frame, sun, lights, ao, 0, false);
             let d = &self.device;
             d.cmd_pipeline_barrier(cmd, compute, vk::PipelineStageFlags::BOTTOM_OF_PIPE, vk::DependencyFlags::empty(), &[], &[], &own(vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::empty(), self.family, vk::QUEUE_FAMILY_EXTERNAL));
             let _ = d.end_command_buffer(cmd);

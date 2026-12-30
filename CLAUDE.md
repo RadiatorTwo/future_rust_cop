@@ -694,9 +694,16 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   the view's box, inputs as push descriptors, values as push constants; view space there has y
   down, the CPU flips the sun's, the lights' and the map's axes' y): tone mapping, AO with the
   screen-space sun, dynamic lights, the shadow map (`shadows::fit` places it for either
-  renderer; `Gpu::shadow_map`, `shaders/shadow.*`, `shaders/sun_map.glsl`). Not yet: the rays,
-  lit smoke, heat, bloom, motion vectors, DLSS (PLAN-RTX.md step 6). An image a pass binds but
-  does not use must still be in the layout the binding names (validation).
+  renderer; `Gpu::shadow_map`, `shaders/shadow.*`, `shaders/sun_map.glsl`), the rays
+  (`Shadows` 3 on a device with ray queries, `Vkr::ray_query`; `Gpu::sun_rays`: the depth into
+  its RGBA32F image by `shaders/rt_depth.frag`, `raytrace::Rt::shadow` recorded into the
+  picture's own commands with `top_down` (rt_shadow.comp's `lens.z`: the first row is the top),
+  no interop and nothing waited for: ~1300 fps against ~910 through GL; buffers the CPU writes
+  and the descriptor set per picture in flight and view, `raytrace::SUN_SLOTS`, what is
+  replaced freed two pictures later, `Rt::picture` / `retire`; `scene::collect_view` keeps the
+  view's scene; `Sun::Traced` in `ao_apply.frag`, `lrays` in `lights.frag`). Not yet: lit
+  smoke, heat, bloom, motion vectors, DLSS (PLAN-RTX.md step 6). An image a pass binds but does
+  not use must still be in the layout the binding names (validation): a stand-in that is there.
 - `wide.rs`: widescreen (Hor+). k = (4/3) / aspect scales camera-space x before the
   projections (0x453740 terrain vertex, 0x457340 object points, 0x457140 sprites) and the
   sphere view tests (0x452fd0 terrain cells, 0x4572a0 objects); target markers (0x435330,

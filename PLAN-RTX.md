@@ -369,8 +369,22 @@ Order:
       start, 1280x960, MSAA 4, unlimited: without shadows GL ~1150, Vulkan ~1450; with the map
       GL ~500...540, Vulkan ~460...500, the same at 1024 and 4096 texels: the map's cost is on
       the CPU (casters, the ring), not in drawing it.
-      Open: the rays (sun, lights' bits, RT AO; again), lit smoke, heat, bloom, motion vectors,
-      scene overlay, DLSS.
+      The rays (2026-12-31, again): `Gpu::sun_rays` copies the view's depth into its own
+      RGBA32F image (`shaders/rt_depth.frag`), `raytrace::Rt::shadow` records the scene's build
+      and the rays (sun, the lights' bits, the AO with its blur) into the picture's own
+      commands: no semaphores, nothing waited for. What the CPU writes for a recording
+      (instances, lights) and its descriptor set are per picture in flight and view
+      (`raytrace::SUN_SLOTS` 4: two pictures, two views each; a third view of a picture gets no
+      rays), what is replaced (TLAS, materials, pages, a mission's BLAS) is freed two pictures
+      later (`Rt::picture` / `retire`). The image's first row is the top there: rt_shadow.comp's
+      `lens.z`. `scene::collect_view` keeps the view's scene without GL. `Sun::Traced` in the
+      AO's last pass (`ao_apply.frag`: the 5x5 filter, the AO's share squared), `lrays` in
+      `lights.frag`. Against GL with the interop: mean difference 0.27 of 255 (sun alone), 0.6
+      with the AO and the lights (the sun's noise is per pixel, rows counted from the other
+      end); validation clean, also without MSAA. First mission's start, 1280x960, unlimited:
+      rays ~1300 fps (GL with the interop ~910), with AO and lights ~1150 (~765). Not tested:
+      split screen, a second mission in one run.
+      Open: lit smoke, heat, bloom, motion vectors, scene overlay, DLSS.
 - [ ] 4. Vulkan the default; GL, glutin, glow and the interop removed; the Linux splash
       drawn without GL. Linux tested in the CachyOS VM (does VMware's driver have Vulkan 1.3?).
 
