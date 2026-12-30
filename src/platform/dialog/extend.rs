@@ -38,6 +38,19 @@ const DISPLAY_MODE_LABEL: u32 = 1155;
 const WINDOW_NOTE: u32 = 1110;
 const CONTROLLER_BUTTON: u32 = 1099;
 const AUDIO_BUTTON: u32 = 1100;
+/// Audio Controls and its OK/Cancel buttons.
+const AUDIO: u32 = 152;
+const AUDIO_OK: u32 = 1104;
+const AUDIO_CANCEL: u32 = 1105;
+/// Controller dialog: each player's Transform binding (`transform.rs`), boxes as the game's.
+pub const TRANSFORM_BOXES: [u32; 2] = [FIRST_OURS + 46, FIRST_OURS + 47];
+/// The game's Camera Key boxes, label and the y of the row below them.
+const CAMERA_BOXES: [u32; 2] = [1065, 1067];
+const CAMERA_LABEL: u32 = 1063;
+const TRANSFORM_Y: i32 = 224;
+/// Track checkbox IDs fit within the dialog's reserved range for our controls.
+const MENU_MUSIC_FIRST: u32 = FIRST_OURS + 48;
+const MENU_MUSIC_LIMIT: usize = (FIRST_OURS + 0x100 - MENU_MUSIC_FIRST) as usize;
 /// Its gamma slider (shown with Glide); the game reads it only when Glide starts.
 const GAMMA: u32 = 1118;
 /// The game's gamma: slider position * [GAMMA_SCALE] - [GAMMA_BASE] (doubles, as 0x43a540).
@@ -91,6 +104,8 @@ const DISPLAY: u32 = FIRST_OURS + 13;
 const PROFILE: u32 = 165;
 const GRAVIS: u32 = 1132;
 const XBOX: u32 = FIRST_OURS + 14;
+/// Below it: "DualSense (PS1)", the PlayStation version's layout (`dinput::ps1_profile`).
+const PS1_PROFILE: u32 = FIRST_OURS + 35;
 /// Its Keyboard button (hidden while the Controller dialog binds the gamepad).
 const KEYBOARD_PROFILE: u32 = 1130;
 /// Its Sidewinder and Gravis buttons (hidden while the Controller dialog binds keys).
@@ -134,27 +149,47 @@ const SHOW_FPS: u32 = FIRST_OURS + 33;
 const DEPTH_BUFFER: u32 = FIRST_OURS + 34;
 /// Advanced Graphics: the ray traced shadows' softness and rays a pixel (`shadows::rt_choice`),
 /// the lights' shadows by rays (`lights::rt_shadows`).
-const RT_SOFT_LABEL: u32 = FIRST_OURS + 35;
-const RT_SOFT: u32 = FIRST_OURS + 36;
-const RT_RAYS_LABEL: u32 = FIRST_OURS + 37;
-const RT_RAYS: u32 = FIRST_OURS + 38;
-const RT_LIGHTS: u32 = FIRST_OURS + 39;
+const RT_SOFT_LABEL: u32 = FIRST_OURS + 49;
+const RT_SOFT: u32 = FIRST_OURS + 50;
+const RT_RAYS_LABEL: u32 = FIRST_OURS + 51;
+const RT_RAYS: u32 = FIRST_OURS + 52;
+const RT_LIGHTS: u32 = FIRST_OURS + 53;
 /// Advanced Graphics: the AO by rays (`ao::rt_chosen`).
-const RT_AO: u32 = FIRST_OURS + 40;
+const RT_AO: u32 = FIRST_OURS + 54;
+/// Advanced Graphics: models' animations blended between their frames (`anim.rs`).
+const SMOOTH_ANIMATIONS: u32 = FIRST_OURS + 45;
+/// The Gamepad dialog: each player's vibration (`rumble.rs`), below that player's column.
+const VIBRATION: [u32; 2] = [FIRST_OURS + 36, FIRST_OURS + 37];
+/// Below them: Advanced Rumble (ours: explosions, firing).
+const ADVANCED_RUMBLE: [u32; 2] = [FIRST_OURS + 38, FIRST_OURS + 39];
+/// The Controller dialog's OK and Cancel (moved down with the dialog for the second row).
+const CONTROLLER_OK_CANCEL: [u32; 2] = [1027, 1028];
+/// The Gamepad dialog's top rows: which pad each player uses, the button pictures' style, the
+/// switch to the second set of bindings.
+const PLAYER_DEVICES: [u32; 2] = [FIRST_OURS + 40, FIRST_OURS + 41];
+const GLYPH_STYLE: u32 = FIRST_OURS + 42;
+pub const GAMEPAD_SECONDARY: u32 = FIRST_OURS + 44;
+/// Preferences: skip the logo and intro videos at the start (`dshow::skip_intro`).
+const SKIP_INTRO: u32 = FIRST_OURS + 43;
 /// The Controller dialog's "Player1" / "Player2 " titles.
 const PLAYER_TITLES: [u32; 2] = [1025, 1154];
 
 /// The Load / Save Game dialog: its combo box holds the slots, its text the save's name.
 const LOAD_SAVE: u32 = 163;
-/// the name of an unused slot (the game refuses it as a save's name): US, German version
-const EMPTY_SLOT: [&str; 2] = ["-EMPTY-", "-LEER-"];
+/// the name of an unused slot (the game refuses it as a save's name): US, German, French version
+const EMPTY_SLOT: [&str; 3] = ["-EMPTY-", "-LEER-", "-VIDE-"];
+/// the title's word when saving ("Save Game", "SAUVEGARDER PARTIE", German "Speichern")
+const SAVE_WORDS: [&str; 3] = ["save", "speicher", "sauve"];
 
 /// A gamepad clicks control k (before the click): saving to an unused slot, which needs a
 /// name the pad cannot type, gets "Save <slot>".
 pub fn pad_click(d: &mut Dialog, k: usize) {
     let ok = matches!(d.controls[k].kind, Kind::Push { .. }) && d.controls[k].text.trim().eq_ignore_ascii_case("ok");
     // the game writes "Save Game" or "Load Game" into a static text at the top
-    let saving = d.controls.iter().any(|c| matches!(c.kind, Kind::Static) && c.text.to_ascii_lowercase().contains("save"));
+    let saving = d.controls.iter().any(|c| {
+        let t = c.text.to_ascii_lowercase();
+        matches!(c.kind, Kind::Static) && SAVE_WORDS.iter().any(|w| t.contains(w))
+    });
     if d.template != LOAD_SAVE || !ok || !saving {
         return;
     }
@@ -204,6 +239,7 @@ pub fn template(id: u32) -> Template {
     add(Class::Button, BLOOM, "Bloom", TABSTOP | 3, [7, 58, w - 14, 9]);
     add(Class::Button, PERSPECTIVE, "Perspective-Correct Textures", TABSTOP | 3, [7, 70, w - 14, 9]);
     add(Class::Button, DEPTH_BUFFER, "Depth Buffer", TABSTOP | 3, [7, 82, w - 14, 9]);
+    add(Class::Button, SMOOTH_ANIMATIONS, "Smooth Animations", TABSTOP | 3, [7, 94, w - 14, 9]);
     // the shadows (`shadows`), the map's quality, the rays' choices, and the tone mapping curve
     // (`tonemap`; a list's height is part of its combo's)
     add(Class::Static, SHADOWS_LABEL, "Shadows", 0, [7, 100, 66, 8]);
@@ -249,14 +285,15 @@ pub fn changed(d: &mut Dialog) {
     let (map, rays) = (mode == Some(Mode::Map as u32), mode == Some(Mode::Rays as u32));
     let soft = sel(d, RT_SOFT).is_some_and(|s| s != 0);
     // (controls, each one's offset in its row), the row's height, shown
-    let rows: [(&[(u32, i32)], i32, bool); 15] = [
+    let rows: [(&[(u32, i32)], i32, bool); 16] = [
         (&[(AMBIENT_OCCLUSION, 0)], 12, true),
         (&[(DYNAMIC_LIGHTS, 0)], 12, true),
         (&[(LIT_SMOKE, 0)], 12, lights),
         (&[(HEAT, 0)], 12, true),
         (&[(BLOOM, 0)], 12, true),
         (&[(PERSPECTIVE, 0)], 12, true),
-        (&[(DEPTH_BUFFER, 0)], 16, true),
+        (&[(DEPTH_BUFFER, 0)], 12, true),
+        (&[(SMOOTH_ANIMATIONS, 0)], 16, true),
         (&[(SHADOWS_LABEL, 2), (SHADOWS, 0)], 14, true),
         (&[(SHADOW_QUALITY_LABEL, 2), (SHADOW_QUALITY, 0)], 14, map),
         (&[(RT_SOFT_LABEL, 2), (RT_SOFT, 0)], 14, rays),
@@ -298,6 +335,80 @@ fn renderer() -> String {
 
 pub fn adjust(template: u32, t: &mut Template) {
     let pad = crate::platform::gamepad::editing();
+    if template == AUDIO {
+        let choices = crate::platform::menumusic::choices();
+        let count = choices.len().min(MENU_MUSIC_LIMIT);
+        let rows = ((count + 1) / 2).max(1) as i32;
+        let height = 20 + rows * 12;
+        let y = t.items.iter().find(|i| i.id == AUDIO_OK).map_or(137, |i| i.rect[1]);
+        for i in t.items.iter_mut().filter(|i| i.id == AUDIO_OK || i.id == AUDIO_CANCEL) {
+            i.rect[1] += height;
+        }
+        t.rect[3] += height;
+        t.items.push(Item { class: Class::Button, id: u32::MAX, text: "Menu music (random)".into(), style: VISIBLE | 7, ex_style: 0, rect: [7, y, t.rect[2] - 14, height - 4] });
+        for (index, (name, _)) in choices.iter().take(count).enumerate() {
+            let x = 14 + (index % 2) as i32 * ((t.rect[2] - 28) / 2);
+            let row = (index / 2) as i32;
+            t.items.push(Item { class: Class::Button, id: MENU_MUSIC_FIRST + index as u32, text: name.clone(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, y + 12 + row * 12, (t.rect[2] - 28) / 2, 9] });
+        }
+        if count == 0 {
+            t.items.push(Item { class: Class::Static, id: u32::MAX, text: "No tracks found".into(), style: VISIBLE, ex_style: 0, rect: [14, y + 12, t.rect[2] - 28, 9] });
+        }
+    }
+    if template == crate::platform::gamepad::CONTROLLER {
+        // Transform below Camera Key (y 210...223), as its row: between OK and Cancel, which
+        // stay where they are
+        let like = |t: &Template, id: u32| t.items.iter().find(|i| i.id == id).cloned();
+        if let Some(mut label) = like(t, CAMERA_LABEL) {
+            label.id = u32::MAX;
+            label.text = "Transform".into();
+            label.rect[1] += TRANSFORM_Y - 210;
+            t.items.push(label);
+        }
+        for (camera, id) in CAMERA_BOXES.into_iter().zip(TRANSFORM_BOXES) {
+            if let Some(mut b) = like(t, camera) {
+                b.id = id;
+                b.rect[1] = TRANSFORM_Y;
+                t.items.push(b);
+            }
+        }
+        // its bottom 237 met the dialog's (238): a little room below
+        t.rect[3] += 3;
+    }
+    if template == crate::platform::gamepad::CONTROLLER && pad {
+        // below the Transform row (y 224...237), auto check boxes, a row each; the dialog two
+        // rows taller (and the 3 for the Transform row), OK and Cancel down with its bottom
+        // (all moved down below by the rows on top)
+        for ((v, a), x) in VIBRATION.into_iter().zip(ADVANCED_RUMBLE).zip([51, 235]) {
+            t.items.push(Item { class: Class::Button, id: v, text: "Vibration".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 239, 110, 10] });
+            t.items.push(Item { class: Class::Button, id: a, text: "Advanced Rumble".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 251, 110, 10] });
+        }
+        for i in t.items.iter_mut().filter(|i| CONTROLLER_OK_CANCEL.contains(&i.id)) {
+            i.rect[1] += 26;
+        }
+        t.rect[3] += 26;
+        // on top: each player's pad, the button pictures, the second set of bindings
+        let y = 43;
+        for i in &mut t.items {
+            if !PLAYER_TITLES.contains(&i.id) {
+                i.rect[1] += y;
+            }
+            if crate::platform::gamepad::secondary_editing() && [1135, 1136].contains(&i.id) {
+                i.style &= !VISIBLE;
+            }
+        }
+        t.rect[3] += y;
+        let text = if crate::platform::gamepad::secondary_editing() { "Primary bindings..." } else { "Secondary bindings..." };
+        t.items.push(Item { class: Class::Button, id: GAMEPAD_SECONDARY, text: text.into(), style: VISIBLE | TABSTOP, ex_style: 0, rect: [t.rect[2] / 2 - 60, 30, 120, 14] });
+        t.items.push(Item { class: Class::Static, id: u32::MAX, text: "Save changes with OK before switching".into(), style: VISIBLE | 1, ex_style: 0, rect: [t.rect[2] / 2 - 80, 45, 160, 8] });
+        let width = t.rect[2] * 28 / 100;
+        for (index, id) in PLAYER_DEVICES.into_iter().enumerate() {
+            let x = if index == 0 { t.rect[2] * 135 / 1000 } else { t.rect[2] * 600 / 1000 };
+            t.items.push(Item { class: Class::ComboBox, id, text: String::new(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, 14, width, 80] });
+        }
+        let width = t.rect[2] * 16 / 100;
+        t.items.push(Item { class: Class::ComboBox, id: GLYPH_STYLE, text: String::new(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [(t.rect[2] - width) / 2, 14, width, 65] });
+    }
     if template == PROFILE {
         // the keyboard's profile for the keyboard's bindings, the pads' for the pad's
         let hidden = if pad { [KEYBOARD_PROFILE].as_slice() } else { PAD_PROFILES.as_slice() };
@@ -307,8 +418,10 @@ pub fn adjust(template: u32, t: &mut Template) {
     }
     if template == PROFILE && pad {
         // as far below Gravis as Gravis is below Sidewinder (30 units), same size and style
-        let Some(g) = t.items.iter().find(|i| i.id == GRAVIS) else { return };
-        let item = Item { class: Class::Button, id: XBOX, text: "Xbox Controller".into(), style: g.style, ex_style: 0, rect: [g.rect[0], g.rect[1] + 30, g.rect[2], g.rect[3]] };
+        let Some((style, r)) = t.items.iter().find(|i| i.id == GRAVIS).map(|i| (i.style, i.rect)) else { return };
+        let item = Item { class: Class::Button, id: XBOX, text: "Xbox Controller".into(), style, ex_style: 0, rect: [r[0], r[1] + 30, r[2], r[3]] };
+        t.items.push(item);
+        let item = Item { class: Class::Button, id: PS1_PROFILE, text: "DualSense (PS1)".into(), style, ex_style: 0, rect: [r[0], r[1] + 60, r[2], r[3]] };
         t.items.push(item);
     }
     if template == JOIN {
@@ -389,7 +502,7 @@ pub fn adjust(template: u32, t: &mut Template) {
             // square sits centred in it), left-aligned with Filtering below it
             let x = filtering.map_or(r[0], |f| f[0]);
             let y = display_mode.map_or(r[1], |m| m[1]);
-            t.items.push(Item { class: Class::Button, id: FULLSCREEN, text: "Fullscreen".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, y, r[2], r[3] - 1] });
+            t.items.push(Item { class: Class::Button, id: FULLSCREEN, text: "Fullscreen".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, y, 56, r[3] - 1] });
             // on the same row, where Widescreen is below Filtering
             let x = filtering.map_or(x + 58, |f| f[0] + 58);
             t.items.push(Item { class: Class::Button, id: SHOW_FPS, text: "Show FPS".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [x, y, 70, r[3] - 1] });
@@ -472,10 +585,27 @@ pub fn adjust(template: u32, t: &mut Template) {
                 row(t, label_id, id, text, [g[0], y + 2, 52, 8], [g[0] + 54, y, g[2] - 54, 100]);
             }
         }
+        if let Some(y) = t.items.iter().find(|i| i.id == OK).map(|i| i.rect[1]) {
+            for item in t.items.iter_mut().filter(|i| i.id == OK || i.id == CANCEL) {
+                item.rect[1] += 15;
+            }
+            t.rect[3] += 15;
+            t.items.push(Item { class: Class::Button, id: SKIP_INTRO, text: "Skip Intro Videos".into(), style: VISIBLE | TABSTOP | 3, ex_style: 0, rect: [7, y + 2, 120, 9] });
+        }
     }
 }
 
 pub fn init(d: &mut Dialog) {
+    if d.template == crate::platform::gamepad::CONTROLLER {
+        crate::platform::transform::dialog_open();
+    }
+    if d.template == AUDIO {
+        for (i, (_, on)) in crate::platform::menumusic::choices().into_iter().take(MENU_MUSIC_LIMIT).enumerate() {
+            if let Some(c) = d.control(MENU_MUSIC_FIRST + i as u32) {
+                c.check = on as u32;
+            }
+        }
+    }
     // the Controller dialog binds the keyboard now, Gamepad the pad
     if d.template == PAUSE {
         if let Some(c) = d.control(PAUSE_BUTTONS[3]) {
@@ -484,9 +614,52 @@ pub fn init(d: &mut Dialog) {
     }
     // the game names the columns at WM_INITDIALOG
     if d.template == crate::platform::gamepad::CONTROLLER && crate::platform::gamepad::editing() {
-        for (id, text) in PLAYER_TITLES.into_iter().zip(["Gamepad 1", "Gamepad 2"]) {
+        let titles = if crate::platform::gamepad::secondary_editing() {
+            ["Pad 1 Alt", "Pad 2 Alt"]
+        } else {
+            ["Gamepad 1", "Gamepad 2"]
+        };
+        for (id, text) in PLAYER_TITLES.into_iter().zip(titles) {
             if let Some(c) = d.control(id) {
                 c.text = text.into();
+            }
+        }
+        for (p, id) in VIBRATION.into_iter().enumerate() {
+            if let Some(c) = d.control(id) {
+                c.check = crate::platform::rumble::enabled(p) as u32;
+            }
+        }
+        for (p, id) in ADVANCED_RUMBLE.into_iter().enumerate() {
+            if let Some(c) = d.control(id) {
+                c.check = crate::platform::rumble::advanced(p) as u32;
+            }
+        }
+        if let Some(c) = d.control(GLYPH_STYLE) {
+            if let Kind::Combo { items, sel, .. } = &mut c.kind {
+                *items = vec![("Glyphs: Auto".into(), 0), ("Glyphs: Xbox".into(), 1), ("Glyphs: PS".into(), 2)];
+                *sel = super::controller_glyphs::style() as i32;
+            }
+        }
+        let (choices, selected) = crate::platform::dinput::controller_choices();
+        for (player, id) in PLAYER_DEVICES.into_iter().enumerate() {
+            if let Some(c) = d.control(id) {
+                if let Kind::Combo { items, sel, .. } = &mut c.kind {
+                    items.push(("Automatic".into(), 0));
+                    items.push(("Disabled".into(), u32::MAX));
+                    items.extend(choices.iter().cloned());
+                    if let Some(device) = selected[player] {
+                        let value = u32::try_from(device).ok().and_then(|id| id.checked_add(1));
+                        if let Some(value) = value {
+                            if !items.iter().any(|item| item.1 == value) {
+                                items.push(("Disconnected".into(), value));
+                            }
+                            *sel = items.iter().position(|item| item.1 == value).unwrap_or(0) as i32;
+                        }
+                    } else {
+                        *sel = 0;
+                    }
+                    c.text = items[*sel as usize].0.clone();
+                }
             }
         }
     }
@@ -547,6 +720,9 @@ pub fn init(d: &mut Dialog) {
         }
         if let Some(c) = d.control(DEPTH_BUFFER) {
             c.check = crate::platform::zbuffer::enabled() as u32;
+        }
+        if let Some(c) = d.control(SMOOTH_ANIMATIONS) {
+            c.check = crate::platform::anim::enabled() as u32;
         }
         if let Some(c) = d.control(PERSPECTIVE) {
             c.check = crate::platform::glide::perspective() as u32;
@@ -611,6 +787,9 @@ pub fn init(d: &mut Dialog) {
         }
         if let Some(c) = d.control(SHOW_FPS) {
             c.check = crate::platform::stats::enabled() as u32;
+        }
+        if let Some(c) = d.control(SKIP_INTRO) {
+            c.check = crate::platform::dshow::skip_intro() as u32;
         }
         let fps = crate::platform::fps::chosen();
         if let Some(c) = d.control(FRAME_RATE) {
@@ -690,11 +869,43 @@ pub fn command(d: &mut Dialog, id: u32) -> Option<After> {
     match id {
         DISPLAY => Some(After::Open(PREFERENCES, PREFERENCES_PROC.at())),
         ADVANCED_BUTTON => Some(After::Ours(ADVANCED)),
-        GAMEPAD => Some(After::Gamepad),
+        GAMEPAD => {
+            crate::platform::gamepad::select_secondary(false);
+            Some(After::Gamepad)
+        }
+        GAMEPAD_SECONDARY if d.template == crate::platform::gamepad::CONTROLLER && crate::platform::gamepad::editing() => {
+            d.result = Some(GAMEPAD_SECONDARY);
+            None
+        }
+        // a Transform box: the one the game's key hook and pad capture write into, as the
+        // game's boxes do on a click (0x4030f7: the old one shown plain, this one inverted)
+        id if TRANSFORM_BOXES.contains(&id) && d.template == crate::platform::gamepad::CONTROLLER => {
+            let field = crate::platform::user32::CONTROLLER_FIELD.at();
+            if let Some(c) = d.control(mem().rd32(field)) {
+                c.inverted = false;
+            }
+            if let Some(c) = d.control(id) {
+                c.inverted = true;
+            }
+            mem().wr32(field, id);
+            None
+        }
         XBOX => {
             // as the game's profile buttons: show its bindings, remember the choice
             mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::XBOX_CHOICE);
             Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::xbox_profile(), 14]))
+        }
+        // switched on: the small motor for a moment, as the PS1's options menu does
+        id if VIBRATION.contains(&id) => {
+            let p = (id == VIBRATION[1]) as usize;
+            if d.control(id).is_some_and(|c| c.check != 0) {
+                crate::platform::rumble::feedback(p);
+            }
+            None
+        }
+        PS1_PROFILE => {
+            mem().wr32(dinput::PROFILE_CHOICE.at(), dinput::PS1_CHOICE);
+            Some(After::Call(dinput::PROFILE_SHOW.at(), vec![d.hwnd, dinput::ps1_profile(), 14]))
         }
         _ => None,
     }
@@ -717,6 +928,49 @@ pub fn join_address() -> String {
 }
 
 pub fn ok(d: &mut Dialog) {
+    if d.template == crate::platform::gamepad::CONTROLLER {
+        let text = |id| d.control(id).map(|c| c.text.clone());
+        if let [Some(a), Some(b)] = TRANSFORM_BOXES.map(text) {
+            crate::platform::transform::dialog_ok([a, b]);
+        }
+    }
+    for (p, id) in VIBRATION.into_iter().enumerate() {
+        if let Some(on) = d.control(id).map(|c| c.check != 0) {
+            crate::platform::rumble::set_enabled(p, on);
+        }
+    }
+    for (p, id) in ADVANCED_RUMBLE.into_iter().enumerate() {
+        if let Some(on) = d.control(id).map(|c| c.check != 0) {
+            crate::platform::rumble::set_advanced(p, on);
+        }
+    }
+    if d.template == AUDIO {
+        let choices = crate::platform::menumusic::choices();
+        let enabled: Vec<_> = choices.iter().enumerate().map(|(i, (_, on))| {
+            if i < MENU_MUSIC_LIMIT {
+                d.control(MENU_MUSIC_FIRST + i as u32).map_or(*on, |c| c.check != 0)
+            } else {
+                *on
+            }
+        }).collect();
+        crate::platform::menumusic::set_choices(&enabled);
+    }
+    if d.template == crate::platform::gamepad::CONTROLLER && crate::platform::gamepad::editing() {
+        let mut devices = [None; 2];
+        for (player, id) in PLAYER_DEVICES.into_iter().enumerate() {
+            devices[player] = d.control(id).and_then(|c| match &c.kind {
+                Kind::Combo { items, sel, .. } => items.get(*sel as usize).and_then(|item| item.1.checked_sub(1)).map(|id| id as usize),
+                _ => None,
+            });
+        }
+        crate::platform::dinput::set_player_devices(devices);
+        if let Some(value) = d.control(GLYPH_STYLE).and_then(|c| match &c.kind {
+            Kind::Combo { items, sel, .. } => items.get(*sel as usize).map(|item| item.1),
+            _ => None,
+        }) {
+            super::controller_glyphs::set_style(value);
+        }
+    }
     if d.template == PREFERENCES {
         let chosen = d.control(RENDERER).and_then(|c| match &c.kind {
             Kind::Combo { items, sel, .. } => items.get(*sel as usize).map(|i| i.0.clone()),
@@ -748,6 +1002,9 @@ pub fn ok(d: &mut Dialog) {
         }
         if let Some(on) = d.control(SHOW_FPS).map(|c| c.check != 0) {
             crate::platform::stats::set_enabled(on);
+        }
+        if let Some(on) = d.control(SKIP_INTRO).map(|c| c.check != 0) {
+            crate::platform::dshow::set_skip_intro(on);
         }
         if let Some(on) = d.control(VSYNC).map(|c| c.check != 0) {
             crate::platform::fps::set_vsync(on);
@@ -831,6 +1088,9 @@ pub fn ok(d: &mut Dialog) {
         }
         if let Some(on) = d.control(DEPTH_BUFFER).map(|c| c.check != 0) {
             crate::platform::zbuffer::set_enabled(on);
+        }
+        if let Some(on) = d.control(SMOOTH_ANIMATIONS).map(|c| c.check != 0) {
+            crate::platform::anim::set_enabled(on);
         }
         if let Some(on) = d.control(PERSPECTIVE).map(|c| c.check != 0) {
             crate::platform::glide::set_perspective(on);

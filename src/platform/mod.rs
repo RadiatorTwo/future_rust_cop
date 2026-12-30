@@ -8,6 +8,7 @@
 
 pub mod advapi32;
 pub mod ao;
+pub mod autosave;
 pub mod camera;
 pub mod bloom;
 pub mod cheats;
@@ -19,6 +20,10 @@ pub mod display;
 pub mod dplay;
 pub mod dshow;
 pub mod dsound;
+#[cfg(windows)]
+pub mod dualsense;
+#[cfg(target_os = "android")]
+pub mod android_pad;
 pub mod effects;
 pub mod fps;
 pub mod framelog;
@@ -26,23 +31,31 @@ pub mod gamepad;
 pub mod gdi32;
 pub mod gl;
 pub mod glide;
+pub mod gpu;
 pub mod hd;
 pub mod jitter;
+pub mod anim;
 pub mod heat;
 pub mod kernel32;
 pub mod light;
 pub mod lights;
+pub mod menumusic;
 pub mod menupad;
 pub mod motion;
+pub mod alternative_menu;
 pub mod misc;
+pub mod progress_stats;
 pub mod record;
+pub mod rumble;
 pub mod sample;
 pub mod savestate;
 pub mod shadows;
 pub mod stats;
+pub mod touchpad;
 pub mod user32;
 pub mod terrain;
 pub mod tonemap;
+pub mod transform;
 pub mod walk;
 pub mod walker;
 pub mod wide;
@@ -590,6 +603,7 @@ fn on_event(c: &mut Cpu, e: Event) {
 static LAST_CALL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Report an access violation in guest memory (a bad game pointer) before the process dies.
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn report_fault(kind: &str, a: usize, pc: usize) {
     let base = mem().base as usize;
     if a >= base && a - base < rt::GUEST_SPAN {
@@ -778,6 +792,11 @@ pub fn game_dir() -> &'static Path {
     GAME_DIR.get().expect("game folder not set")
 }
 
+/// The folder with FCopLAPD.exe, if the game runs.
+pub fn game_dir_set() -> Option<&'static Path> {
+    GAME_DIR.get().map(PathBuf::as_path)
+}
+
 /// One path below `root`, matching each part case-insensitively against what exists.
 fn host_path_in(root: &Path, parts: &[&str]) -> PathBuf {
     let mut p = root.to_path_buf();
@@ -850,8 +869,10 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (fps::RENDER_START, fps::render_start),
     (fps::RENDER_END, fps::render_end),
     (fps::UNPAUSED, fps::unpaused),
+    (anim::PART_MATRIX, anim::part_matrix),
     (cheats::FRAME_WAIT, cheats::frame_wait),
     (savestate::MISSION_LOOP, savestate::mission_loop),
+    (progress_stats::SCORE_SCREEN, progress_stats::score_screen),
     (effects::GLOW_DRAW, effects::glow_draw),
     (scene::MODEL_DRAW, scene::model_draw),
     (shadows::NCLIP, shadows::nclip),
@@ -860,6 +881,10 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (camera::ROBOT_DRAW, camera::robot_draw),
     (camera::RENDER_HUD, camera::render_hud),
     (dinput::ROBOT_PHYSICS, dinput::robot_physics),
+    (rumble::DAMAGE, rumble::robot_damage),
+    (rumble::AREA_DAMAGE, rumble::area_damage),
+    (rumble::DESTROY, rumble::actor_destroy),
+    (rumble::WEAPON_FIRE, rumble::weapon_fire),
     (dinput::HOVER_MOVE_VECTOR, dinput::hover_move_vector),
     (dinput::WALK_MOVE_VECTOR, dinput::walk_move_vector),
     (dinput::JOY_KEY, dinput::joy_key),
@@ -869,7 +894,16 @@ pub const HOOKS: &[(crate::ver::Us, crate::rt::Hook)] = &[
     (dinput::PROFILE_APPLY, dinput::profile_apply),
     (gamepad::BINDING_DOWN, gamepad::binding_down),
     (gamepad::SAVE_CONTROLS, gamepad::save_controls),
+    (transform::READ_CONTROLS, transform::read_controls),
+    (transform::CONTROLS_DEFAULT, transform::controls_default),
+    (autosave::RESET_PROGRESS, autosave::reset_progress),
+    (autosave::MISSION_PROGRESS, autosave::mission_progress),
+    (autosave::LOAD_PROGRESS, autosave::load_progress),
+    (autosave::QUIT_MENU, autosave::quit_menu),
+    (dshow::VIDEO_PLAY, dshow::video_play),
+    (dialog::HELP, dialog::help),
     (dsound::SET_VOLUME, dsound::set_volume),
+    (user32::PUMP_MESSAGES, user32::pump_messages),
 ];
 
 /// Reserve the guest memory, at `rt::FIXED_BASE` if it is free: before the game is compiled (the
@@ -903,6 +937,7 @@ pub fn run_game(img: &Image, game_dir: PathBuf) -> u32 {
     }
     let _ = FIXED.set(ranges);
     user32::single_player_keys();
+    transform::set_profiles();
     dialog::extend::restore();
     fps::init();
     glide::init();
@@ -911,6 +946,7 @@ pub fn run_game(img: &Image, game_dir: PathBuf) -> u32 {
     m.map(STACK_LO, STACK_HI);
     m.map(THUNK_LO, THUNK_LO + 4 * THUNK_N);
     m.map(RET_MAGIC, RET_MAGIC + 0x1000);
+    m.map(anim::SCRATCH, anim::SCRATCH + anim::SCRATCH_SIZE);
     init_tib(TIB, STACK_LO, STACK_HI);
 
     let mut missing = Vec::new();

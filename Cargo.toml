@@ -1,9 +1,10 @@
 [package]
 name = "fcop"
-version = "0.12.0"
+version = "0.19.0"
 edition = "2024"
 description = "Future Cop: L.A.P.D. (1998) recompiled to native code with Cranelift"
 license = "MIT"
+default-run = "fcop"
 
 [dependencies]
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
@@ -31,6 +32,10 @@ png = "0.18"
 # inflating zip entries (`platform::sdk`)
 flate2 = "1"
 
+# Preserve controller event ordering on Windows during rapid WGI hotplug.
+[patch.crates-io]
+gilrs-core = { path = "vendor/gilrs-core" }
+
 [features]
 difftest = ["dep:unicorn-engine"]
 # test-only cheats (`cheats.rs`), never in a release build: `cargo build --release --features cheats`
@@ -45,16 +50,27 @@ required-features = ["difftest"]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Streamline's sl.interposer.dll (`platform::streamline`)
 libloading = "0.8"
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Android: the app is a NativeActivity (one Java class for the file picker), `android.rs`;
+# built by `android/`
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+jni = "0.22"
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+[build-dependencies]
+# the icon as a Windows resource (build.rs)
+embed-resource = "3"
 
 [dev-dependencies]
 # assembling test snippets

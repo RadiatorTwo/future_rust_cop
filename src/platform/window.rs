@@ -9,7 +9,7 @@ use super::log;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -69,9 +69,9 @@ impl Screen {
         }
     }
 
-    fn draw(&mut self, w: u32, h: u32, shot: bool) -> Option<(Vec<u32>, u32, u32)> {
+    fn draw(&mut self, w: u32, h: u32, shot: bool, stats: bool) -> Option<(Vec<u32>, u32, u32)> {
         match self {
-            Screen::Gl(g) => g.draw(w, h, shot),
+            Screen::Gl(g) => g.draw(w, h, shot, stats),
             Screen::Vk(v) => v.draw(w, h, shot),
         }
     }
@@ -83,7 +83,7 @@ impl Screen {
         }
     }
 
-    fn set_vsync(&self, on: bool) {
+    fn set_vsync(&mut self, on: bool) {
         match self {
             Screen::Gl(g) => g.set_vsync(on),
             Screen::Vk(v) => v.set_vsync(on),
@@ -95,6 +95,34 @@ impl Screen {
         match self {
             Screen::Gl(g) => (g.shown.1, g.shown.2),
             Screen::Vk(v) => v.shown_size(),
+        }
+    }
+
+    /// The alternative menu's shell (`alternative_menu.rs`, an experiment): drawn by OpenGL only.
+    fn set_menu_shell(&mut self, progress: Option<super::alternative_menu::Progress>) -> bool {
+        match self {
+            Screen::Gl(g) => g.set_menu_shell(progress),
+            Screen::Vk(_) => false,
+        }
+    }
+
+    fn menu_interactive(&self) -> bool {
+        match self {
+            Screen::Gl(g) => g.menu_interactive(),
+            Screen::Vk(_) => false,
+        }
+    }
+
+    /// Android, back from the background: a surface on the window's new one (OpenGL ES there).
+    fn resume(&mut self, win: &Window) {
+        if let Screen::Gl(g) = self {
+            g.resume(win);
+        }
+    }
+
+    fn suspend(&mut self) {
+        if let Screen::Gl(g) = self {
+            g.suspend();
         }
     }
 }
@@ -123,10 +151,22 @@ struct App {
     cursor_caught: bool,
     /// the cursor as last set on the window: hidden
     cursor_hidden: bool,
+    /// when a video was last seen playing (the cursor is hidden until shortly after)
+    video_seen: Option<Instant>,
     /// a gamepad chooses in the menu (its frame shows the item; the cursor is hidden)
     pad_focus: bool,
+    /// Latest player-one Start state and the state currently sent as Escape.
+    player_start: bool,
+    pad_escape: bool,
+    /// Mouse presses consumed by alternative-menu tabs or hidden areas.
+    menu_consumed: [bool; 5],
     /// where the next picture goes (a mark of FCOP_RECORD, F11)
     mark_shot: Option<String>,
+    /// the window system said the app may draw (Android: only then is there a surface)
+    resumed: bool,
+    /// the finger that is the mouse (touch screens: it moves the cursor and holds the left
+    /// button)
+    touch: Option<u64>,
 }
 
 struct Host {
@@ -157,6 +197,10 @@ pub fn hide_cursor(hidden: bool) {
     CURSOR_HIDDEN.store(hidden, Ordering::Relaxed);
 }
 
+/// The Android app (`android.rs`), set before the window opens.
+#[cfg(target_os = "android")]
+pub static ANDROID_APP: OnceLock<winit::platform::android::activity::AndroidApp> = OnceLock::new();
+
 fn on_main() -> bool {
     *MAIN.get_or_init(|| std::thread::current().id()) == std::thread::current().id()
 }
@@ -171,6 +215,8 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
             winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut b, true);
             #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
             winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut b, true);
+            #[cfg(target_os = "android")]
+            winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(&mut b, ANDROID_APP.get().expect("no Android app").clone());
             Host {
                 event_loop: b.build().expect("cannot open the window system"),
                 app: App {
@@ -189,8 +235,14 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
                     focused: true,
                     cursor_caught: false,
                     cursor_hidden: false,
+                    video_seen: None,
                     pad_focus: false,
+                    player_start: false,
+                    pad_escape: false,
+                    menu_consumed: [false; 5],
                     mark_shot: None,
+                    resumed: false,
+                    touch: None,
                 },
             }
         });
@@ -209,6 +261,49 @@ pub fn open(title: &str) {
         }
     });
     pump(Duration::ZERO);
+    // Android: the window comes only once the activity is resumed; the game draws (Glide opens)
+    // right after this, so wait for it
+    let start = std::time::Instant::now();
+    while cfg!(target_os = "android") && with_host(|h| h.app.window.is_none()) && start.elapsed() < Duration::from_secs(10) {
+        pump(Duration::from_millis(10));
+    }
+}
+
+/// The app is in the background (Android, `App::suspended`): the game stops here, on its own
+/// thread, until it is back. Sound stops where it is and the game's clocks stand still (no
+/// frame sees the time away).
+fn background(h: &mut Host) {
+    log!("in the background: paused");
+    let time = super::kernel32::guest_us();
+    super::dsound::halt(true);
+    while !h.app.resumed {
+        if let winit::platform::pump_events::PumpStatus::Exit(_) = h.event_loop.pump_app_events(Some(Duration::from_millis(250)), &mut h.app) {
+            break;
+        }
+    }
+    super::kernel32::set_guest_us(time);
+    super::dsound::halt(false);
+    log!("back from the background");
+}
+
+/// Android: the start's error screen (`splash.rs`) on the game's event loop (only one may be
+/// made in a process), its own handler taking the events. Returns false off the main thread.
+#[cfg(target_os = "android")]
+pub fn pump_with<A: ApplicationHandler>(handler: &mut A, wait: Duration) -> bool {
+    if !on_main() {
+        return false;
+    }
+    with_host(|h| {
+        let _ = h.event_loop.pump_app_events(Some(wait), handler);
+    });
+    true
+}
+
+/// Android: whether the activity is resumed, as a handler of `pump_with` saw it last (the
+/// window's App would wait for a resume that came before).
+#[cfg(target_os = "android")]
+pub fn set_resumed(on: bool) {
+    with_host(|h| h.app.resumed = on);
 }
 
 /// Handle the window system's events, waiting up to `wait` for one.
@@ -227,14 +322,33 @@ pub fn pump(wait: Duration) {
             }
         }
         let _ = h.event_loop.pump_app_events(Some(wait), &mut h.app);
+        if cfg!(target_os = "android") && !h.app.resumed && h.app.window.is_some() {
+            background(h);
+        }
         h.app.catch_cursor();
         scripted(&mut h.app);
-        // a pad's Start is the Escape key (pause)
         if let Some(down) = super::dinput::poll() {
-            let (vk, scan) = vk_of(KeyCode::Escape).unwrap();
-            h.app.input.push_back(Input::Key { vk, scan, down, repeat: false });
+            h.app.player_start = down;
         }
+        super::menumusic::poll();
         let step = super::menupad::step(&mut h.app.input);
+        let progress = if super::alternative_menu::enabled() && step.main_menu {
+            super::alternative_menu::progress()
+        } else {
+            None
+        };
+        if h.app.gl.as_mut().is_some_and(|gl| gl.set_menu_shell(progress)) {
+            h.app.overlay_changed = true;
+            h.app.draw();
+        }
+        // In the main menu, Start must come from the same controller as navigation.
+        // During gameplay, keep the existing player-one pause behavior.
+        let start = if step.main_menu { step.start } else { h.app.player_start };
+        if start != h.app.pad_escape {
+            h.app.pad_escape = start;
+            let (vk, scan) = vk_of(KeyCode::Escape).unwrap();
+            h.app.input.push_back(Input::Key { vk, scan, down: start, repeat: false });
+        }
         h.app.pad_focus = step.focus;
         if let (Some(o), Some(gl)) = (step.overlay, &mut h.app.gl) {
             let (w, hh) = (super::dialog::OV_W as u32, super::dialog::OV_H as u32);
@@ -701,7 +815,7 @@ pub fn refresh_hz() -> Option<f64> {
 /// V-Sync on or off from the next picture on.
 pub fn set_vsync(on: bool) {
     if on_main() {
-        with_host(|h| h.app.gl.as_ref().map(|g| g.set_vsync(on)));
+        with_host(|h| h.app.gl.as_mut().map(|g| g.set_vsync(on)));
     }
 }
 
@@ -783,7 +897,7 @@ impl App {
         }
         let want_shot = shot_due(self.overlay_changed);
         let mark = self.mark_shot.take();
-        if let Some((px, w, h)) = gl.draw(size.width, size.height, want_shot || mark.is_some()) {
+        if let Some((px, w, h)) = gl.draw(size.width, size.height, want_shot || mark.is_some(), super::stats::on()) {
             if want_shot {
                 write_shot(&px, w, h);
                 self.overlay_changed = false;
@@ -801,6 +915,10 @@ impl App {
     }
 
     fn create(&mut self, el: &ActiveEventLoop) {
+        // Android has a surface to draw into only once the activity is resumed
+        if cfg!(target_os = "android") && !self.resumed {
+            return;
+        }
         let Some(title) = self.want.take() else { return };
         // FCOP_WINDOW=1920x1080: the window's starting size in pixels (tests); else the
         // resolution chosen in Preferences, else 1280x960
@@ -808,7 +926,7 @@ impl App {
             .ok()
             .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))))
             .or_else(super::display::chosen);
-        let attrs = Window::default_attributes().with_title(title);
+        let attrs = crate::icon::with_icon(Window::default_attributes().with_title(title));
         let attrs = attrs.with_fullscreen(super::display::fullscreen().then_some(winit::window::Fullscreen::Borderless(None)));
         let attrs = match size {
             Some((w, h)) => attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h)),
@@ -831,8 +949,15 @@ impl App {
     fn catch_cursor(&mut self) {
         let Some(win) = &self.window else { return };
         let catch = self.focused && CURSOR_HIDDEN.load(Ordering::Relaxed) && !free_cursor();
-        // hidden while a gamepad chooses in the menu too (`menupad`)
-        let hide = catch || self.focused && self.pad_focus && !free_cursor();
+        // hidden, but not confined, while a gamepad chooses in the menu (`menupad`) and while a
+        // video plays (the game leaves the cursor on it, issue #87); half a second longer, so it
+        // does not flash up between two videos (the game waits 0.2 s before each)
+        if super::menupad::video_playing() {
+            self.video_seen = Some(Instant::now());
+        } else if self.video_seen.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.video_seen = None;
+        }
+        let hide = catch || self.focused && (self.pad_focus || self.video_seen.is_some()) && !free_cursor();
         if hide != self.cursor_hidden {
             self.cursor_hidden = hide;
             win.set_cursor_visible(!hide);
@@ -851,6 +976,21 @@ impl App {
         }
     }
 
+    /// Whether alternative-menu input is active rather than dialog or video input.
+    fn menu_interactive(&self) -> bool {
+        !super::dialog::any_open() && self.gl.as_ref().is_some_and(Screen::menu_interactive)
+    }
+
+    /// Whether the physical cursor is inside the displayed game frame.
+    fn cursor_in_frame(&self) -> bool {
+        let (Some(win), Some(gl)) = (&self.window, &self.gl) else { return false };
+        let size = win.inner_size();
+        let (w, h) = gl.shown_size();
+        let (x, y, scale) = fit(w, h, size.width.max(1), size.height.max(1));
+        self.cursor.x >= x && self.cursor.x < x + w as f64 * scale
+            && self.cursor.y >= y && self.cursor.y < y + h as f64 * scale
+    }
+
     /// The cursor in frame pixels.
     fn frame_pos(&self) -> (i32, i32) {
         let Some(win) = &self.window else { return (0, 0) };
@@ -865,19 +1005,62 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.resumed = true;
+        // back from the background (Android): a surface on the new window, the last picture
+        if let (Some(win), Some(gl)) = (&self.window, &mut self.gl) {
+            gl.resume(win);
+            self.draw();
+        }
         self.create(el);
+    }
+
+    /// Android: the app went into the background, its window's surface is going away.
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.resumed = false;
+        if let Some(gl) = &mut self.gl {
+            gl.suspend();
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.create(el);
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, wid: WindowId, e: WindowEvent) {
         // only the game's window (with Vulkan GL has a hidden one of its own)
-        if self.window.as_ref().is_some_and(|w| w.id() != id) {
+        if self.window.as_ref().is_some_and(|w| w.id() != wid) {
             return;
         }
         match e {
+            // a touch screen: the first finger is the mouse with its left button held
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase;
+                let (device_id, position) = (t.device_id, t.location);
+                let button = |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+                // in a mission the fingers are a gamepad (`touchpad`), the mouse's finger stays it
+                if self.touch != Some(t.id) {
+                    let size = self.window.as_ref().map_or((1, 1), |w| (w.inner_size().width, w.inner_size().height));
+                    if super::touchpad::touch(t.id, t.phase, position.x as f32, position.y as f32, size.0, size.1) {
+                        return;
+                    }
+                }
+                match t.phase {
+                    TouchPhase::Started if self.touch.is_none() => {
+                        self.touch = Some(t.id);
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                        self.window_event(el, wid, button(ElementState::Pressed));
+                    }
+                    TouchPhase::Moved if self.touch == Some(t.id) => {
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled if self.touch == Some(t.id) => {
+                        self.touch = None;
+                        self.window_event(el, wid, WindowEvent::CursorMoved { device_id, position });
+                        self.window_event(el, wid, button(ElementState::Released));
+                    }
+                    _ => {}
+                }
+            }
             WindowEvent::CloseRequested => self.push(Input::Close),
             WindowEvent::Focused(f) => {
                 self.focused = f;
@@ -903,10 +1086,23 @@ impl ApplicationHandler for App {
                     super::menupad::mouse_moved();
                 }
                 self.cursor = position;
-                let (x, y) = self.frame_pos();
+                let (mut x, mut y) = self.frame_pos();
                 if super::dialog::debug::open() {
                     self.panel.push((0x200, 0, (x as u32 & 0xffff) | (y as u32) << 16));
                     return;
+                }
+                if self.menu_interactive() {
+                    (x, y) = if self.cursor_in_frame() {
+                        let progress = super::alternative_menu::progress();
+                        super::alternative_menu::source_point(
+                            super::alternative_menu::section(),
+                            progress.as_ref().is_some_and(|p| p.sky_captain),
+                            progress.as_ref().is_some_and(|p| p.single_player),
+                            x, y,
+                        ).unwrap_or((-1, -1))
+                    } else {
+                        (-1, -1)
+                    };
                 }
                 self.push(Input::Move(x, y));
             }
@@ -939,7 +1135,45 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                self.push(Input::Button(b, state == ElementState::Pressed));
+                let down = state == ElementState::Pressed;
+                if down && self.menu_interactive() {
+                    let (x, y) = self.frame_pos();
+                    if !self.cursor_in_frame() {
+                        self.menu_consumed[b as usize] = true;
+                        return;
+                    }
+                    if let Some(tab) = super::alternative_menu::tab_at(x, y) {
+                        self.menu_consumed[b as usize] = true;
+                        if b == 0 {
+                            super::alternative_menu::select(tab);
+                        }
+                        return;
+                    }
+                    if super::alternative_menu::section() == super::alternative_menu::Section::Stats {
+                        if let Some(page) = super::alternative_menu::stats_page_at(x, y) {
+                            self.menu_consumed[b as usize] = true;
+                            if b == 0 {
+                                super::alternative_menu::select_stats_page(page);
+                            }
+                            return;
+                        }
+                    }
+                    let progress = super::alternative_menu::progress();
+                    let Some((sx, sy)) = super::alternative_menu::source_point(
+                        super::alternative_menu::section(),
+                        progress.as_ref().is_some_and(|p| p.sky_captain),
+                        progress.as_ref().is_some_and(|p| p.single_player),
+                        x,
+                        y,
+                    ) else {
+                        self.menu_consumed[b as usize] = true;
+                        return;
+                    };
+                    self.push(Input::Move(sx, sy));
+                } else if !down && std::mem::take(&mut self.menu_consumed[b as usize]) {
+                    return;
+                }
+                self.push(Input::Button(b, down));
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.alt = m.state().alt_key();
@@ -959,7 +1193,12 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if let PhysicalKey::Code(code) = event.physical_key {
+                // Android's Back key (no key code of its own) is Escape: the pause bar, a dialog's Cancel
+                let physical = match event.logical_key {
+                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack) if cfg!(target_os = "android") => PhysicalKey::Code(KeyCode::Escape),
+                    _ => event.physical_key,
+                };
+                if let PhysicalKey::Code(code) = physical {
                     // Ctrl+Shift+D: the debug menu in a `--features cheats` build (`dialog::debug`);
                     // while it is open the keys are its own (the game does not see them)
                     if cfg!(feature = "cheats") && self.ctrl && self.shift && code == KeyCode::KeyD {

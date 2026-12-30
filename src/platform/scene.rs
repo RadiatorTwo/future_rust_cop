@@ -33,7 +33,7 @@
 //! counts for comparison, and every 2 s how far the world matrices of models not in parts are
 //! from their records (matrix and position).
 
-use crate::rt::{Cpu, ESP, call_original};
+use crate::rt::{Cpu, ESP};
 use crate::ver::Us;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -459,7 +459,10 @@ fn log_on() -> bool {
     super::debug::flag(super::debug::V::SceneLog)
 }
 
-/// Hook of model_draw 0x4280a0.
+/// Hook of model_draw 0x4280a0; the original runs through `anim::model_draw` (smooth
+/// animations: one hook a function). The parts' blended matrices are the ones we read; a model
+/// not in parts has its blended vertex list in `anim::SCRATCH` while drawn, so its `list` names
+/// that (no such model in M2C: the rays' BLAS of one would need a copy).
 pub fn model_draw(c: &mut Cpu) {
     if log_on() {
         note(c);
@@ -471,7 +474,7 @@ pub fn model_draw(c: &mut Cpu) {
             DRAWN.with_borrow_mut(|d| d.insert(record));
         }
     }
-    call_original(c, MODEL_DRAW.at());
+    super::anim::model_draw(c);
     CURRENT.set(0);
 }
 

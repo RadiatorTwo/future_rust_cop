@@ -29,12 +29,14 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   description; "?" marks guesses). Keep it current when something new is understood.
 - `src/image.rs`: the EXE's sections and imports; `data/functions.json` and `data/symbols.txt`
   are built into the program (`include_str!`: fcop.exe needs no files of its own).
-- `src/ver.rs`: versions of FCopLAPD.exe (US, German). Everything we know is by US addresses
+- `src/ver.rs`: versions of FCopLAPD.exe (US, German, French). Everything we know is by US addresses
   (functions.json, symbols.txt, hooks, the game data the platform reads); a US address in code
   is `Us(0x...)`, `.at()` gives its place in the version that runs. `Image::load` picks the
   version by SHA-256 (`ver::of_exe`, first choice stays). The German EXE is the same code linked
   again a week later: functions and data a few bytes to ~4 KB elsewhere, 3 functions not there
-  (`ver::gone`: discovery leaves them out, no synthetic functions there). `data/map-de.txt`
+  (`ver::gone`: discovery leaves them out, no synthetic functions there); the French one
+  likewise (same 3 gone, `data/map-fr.txt`; its CD image is plain ISO 9660, unused save slot
+  "-VIDE-"). `data/map-de.txt`
   (only addresses: `<US address> <delta>` from there on, `-` = not in this version) is made
   by `examples/vermap.rs <us exe> <other exe>`: both .text sections decoded and compared with
   addresses masked; equal runs give the code's moves, the addresses the matched instructions
@@ -87,13 +89,29 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   checked first; `examples/iso.rs` lists an image), clears read-only (CD copies), and
   moves everything else in both folders to the recycle bin (elsewhere deleted), at every start, without asking
   (kept beside them: `game_files/Textures`, the player's replacement textures).
+  PS1 menu music (the PC version's menus are silent): whatever is found is used (the user):
+  `game_files/PS1/FE.MIS`, a loose FE.MIS anywhere in `game_files` (moved there), or `CW/FE.MIS`
+  from a PlayStation disc image in `game_files` (removed with the rest after, kept when it
+  cannot be read) or next to fcop.exe (kept); a PS1 image: SYSTEM.CNF at the top, FE.MIS in CW,
+  skipped when looking for the PC CD. The READMEs name the two simple ways. `src/ps1.rs`: its `VAGM` chunks
+  (after `SWVR` "MenuTune1_sw14"; u16 count, u16 block, u32 bytes per channel, left then right)
+  are PS-ADPCM, stereo, 14260 Hz (by ear), ~81 s. `platform/menumusic.rs` (polled in
+  `window::pump`) loops it through `dsound::music_*` while the menu is up ([0x499a9c]), no video
+  plays and game_state [0x511fb8] is 0; a video pauses it, after a mission it starts again;
+  volume = Music Volume [0x4a1d34] / 127 (Audio dialog). No CD audio tracks, no XA sectors on
+  the PS1 disc. `FCOP_MUSIC=0` off, `FCOP_MUSIC_LOG=1`.
   `src/splash.rs`: a small Win32 window on its own thread shows what happens until the game's
   window opens (looking, copying from a CD image in %, compiling) or why it cannot start (with
   a Close button); none with `FCOP_BATCH=1` (tests). Closing it while starting quits. On Linux
   it is a second process, `fcop --splash` (winit allows one event loop a process), drawn with
   the dialogs' font through `gl.rs`, its texts sent line by line on its stdin (end of input:
-  it closes; after an error it waits for Close).
+  it closes; after an error it waits for Close). On Android only the error is shown, in the
+  app's own process (`splash::unix::fail`, Close or Back).
   The release ships `dist/game_files/README.txt` (kept there).
+- Icon: `assets/fcop.ico` (the user's). Windows: resource 1 of fcop.exe and fcop-launcher.exe
+  (`assets/fcop.rc`, `embed-resource` in build.rs / launcher/build.rs); `src/icon.rs` sets it on
+  winit windows (Windows from the resource, else RGBA from the .ico's largest PNG: X11) and gives
+  the launcher's egui icon.
 - `src/main.rs`: compiles the EXE and runs the game (a release build has no console window:
   messages go to the console it was started from or a redirection, else to fcop.log next to
   fcop.exe; debug builds keep the console) (`fcop [exe]`, the EXE checked too;
@@ -116,7 +134,11 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   the effects' volume 0x4318e0 is hooked: amplitude in proportion, 0 silent (the game's own
   curve ended at -16.7 dB)),
   `misc.rs` (winmm timers, ole32, comctl32),
-  `dinput.rs` (DirectInput 5, only for joysticks: gamepads through gilrs, always 2 reported
+  `dinput.rs` (DirectInput 5, only for joysticks: gamepads through gilrs (on Windows DualSense /
+  Edge 054c:0ce6/0df2 read over HID instead, `dualsense.rs` (hidapi, its pure-Rust backend): WGI
+  gives them only as raw controllers, issue #62 said not recognised; USB report 0x01, Bluetooth
+  0x31 after feature report 0x05; gilrs' view of them left out while HID reads one; untested on
+  hardware (we have none); `examples/pads.rs` lists what gilrs sees), always 2 reported
   (the game has room for 2 and looks only at its start; `connected` picks the real pad at every
   read, so pads plugged in later work); player i uses pad i, one pad is shared. `gamepad.rs`:
   the pad's own bindings besides controls.txt (`gamepad.txt`, 14 per player, controls.txt's
@@ -148,7 +170,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   FCOP_INPUT drive a scripted pad (pad 0). Choose Controller Profile (165) gets our "Xbox
   Controller" button (choice 3 in [0x486290]: Sidewinder with turning on the right stick, jinking
   on the left stick; `extend::After::Call` runs 0x4037d0 to list it, the hook of 0x403380 applies
-  our table instead of the address past the game's), `dshow.rs`
+  our table instead of the address past the game's; below it "DualSense (PS1)", choice 4,
+  `dinput::ps1_profile`: the PlayStation version's layout from its manual, square gun, cross
+  heavy, circle special, triangle jump, L1 action, R1 target, L2/R2 jink, Create camera, R3 map
+  (the PS1's Start is our pause), tank controls on the left stick), `dshow.rs`
   (DirectShow for the videos, 0x408800: CoCreateInstance gives the filter graph with
   IMediaControl/IMediaEventEx/IVideoWindow/IBasicAudio; RenderFile demuxes the MPEG file, Run
   plays it on a thread: frames to `window::set_video` (a layer over the frame, as large as
@@ -243,6 +268,59 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
 - Hooks: `platform::HOOKS` lists game functions replaced by Rust functions; `jit.rs` compiles
   the original as `G_x` and makes `F_x` call `rt_hook`; the hook runs the original with
   `rt::call_original` (return address on the guest stack, its `ret` pops it).
+- `rumble.rs`: gamepad vibration as the PS1 version's (issue #62; the PC's DirectInput
+  effects are never played). From the PS1 EXE (SLUS_007.39, MIPS; `examples/iso.rs <image>
+  SLUS_007.39 <out>` copies it out of the user's PS1 image): only three places turn a motor
+  on: the transform (0x80055cdc, small while data +0xc0 is not 0, after robot_physics
+  0x442120, hooked in `dinput`), damage (h += amount * 5120 / max health, 0...450: hook of
+  robot_damage 0x446720, our own h, as the PC's +0xa2 is never lowered) and the camera's
+  tail (0x800572b8, missing in the PC's robot_camera 0x4456a0: h -= 2 dt, large = h + 90
+  while state 4, else 0 at h <= 0; skipped with a special camera: data +0x311 > 0 and
+  [0x511c08] 0), plus the Vibration box switched on (small for a moment). Each request holds
+  1 s (the PS1's deadline, 300 clock units); pause (state 8) stops all. A +0xa2 of 0 sets
+  h to 0 (new robot data). `dinput::send_rumble` at every pump: per pad the players reading
+  it (`connected`, only the local one in a network game), small = weak motor full, large =
+  strong motor large / 255: gilrs effects (strong and weak, played at gain 0 and their gain
+  set; on Windows the two swapped, `dinput::swap_motors`: an Xbox One Elite 045e:02e3 ran
+  gilrs' strong effect on its small motor, `FCOP_RUMBLE_SWAP=0/1` overrides;
+  `FCOP_RUMBLE_TEST=1` runs each pad's motors alone in turn, logged), the DualSense by output report (`dualsense::Output`: USB 0x02, Bluetooth 0x31 with
+  CRC-32; vibration v2 flag for firmware 2.24+). REG_DWORD `Vibration` / `Vibration2`
+  (players 1 / 2, default on), boxes in the Gamepad dialog; `FCOP_VIBRATION=0/1`,
+  `FCOP_RUMBLE_LOG=1`. Advanced Rumble (ours, REG_DWORD `AdvancedRumble` / `AdvancedRumble2`,
+  default off, second row of boxes, `FCOP_ADVANCED_RUMBLE=0/1`): fading pulses on top (max
+  per motor, 8 per player): explosions by the hook of area_damage 0x42f170(&pos, damage,
+  radius, source) (the game's XZ distance; full within the radius, nothing at 2 radii (4: shells hitting a wall
+  out of sight rumbled);
+  M2C: enemy shells 50 / 13104, own mortar 200 / 26208; destroyed things by the hook of
+  actor_destroy 0x41a2c0(actor, show): death effect +0x20 not 0, not a projectile (kind +0x16
+  2, 7, 0xf), strength by max health, full within 6 cells, nothing at 24: buildings blowing
+  up on their own do no area damage), shots by the hook of
+  player_weapon_fire 0x458ed0(actor, slot) (fired: reload timer +0x78 up, or ammo +0x84 /
+  +0x8a changed: the Mini-Gun has no reload time; strength by slot and reload, a few
+  weapons by their id (data +0x90 + slot): Concussion Beam 18, Plasma Flare 33, Pop-Up Mines
+  34, Shockwave Generator 35; the ids and reloads of all 12 in `rumble::shot`, measured with
+  the `unlock` cheat and the menu's weapon arrows (162,369 / 162,418 / 162,467)). Transform on PC: Action + Change Target held (X + S here).
+  Community reference with emulator traces: `FutureCop-PS1-Rumble-Reference/` (not ours to
+  commit).
+- `transform.rs`: a Transform binding (issue #67). The game transforms while Action and Change
+  Target are held (robot_physics 0x442120 at 0x4421a3: robot bits 0x2000000 / 0x800000, made by
+  0x4464e0 from read_controls' 0x400000 / 0x800000). The binding tables (0x511c20 / 0x511ca0)
+  have room for 16 pairs, the game uses 14, its profiles hold 15 (the 15th (0, 0), copied by
+  controls_default 0x417aa0): the 15th is Transform. read_controls 0x416120 hooked: that binding
+  down (through binding_down, so gamepad.txt counts) sets both bits (network packets carry
+  them). Defaults: keyboard C (player 1) / NumPad3 (player 2), every pad profile L3 (button 10).
+  controls.txt and gamepad.txt get two lines after their 28 (player 1, player 2; the game reads
+  28); a file without them takes the chosen profile's (controls_default hooked). Controller
+  dialog: a "Transform" row below Camera Key (`extend::TRANSFORM_BOXES`, copies of the Camera
+  boxes at y 224; the pad dialog's Vibration rows moved below it); a click makes it the box the
+  game's key hook and pad capture write into ([0x498cf8], inverted as 0x4030f7 does), OK keeps
+  its texts (`transform::dialog_ok`), parsed into the table when controls_save 0x417bc0 runs;
+  the profile_apply hook shows a profile's 15th pair there.
+  The same hook (`transform::map_pan`, issue #80): the map 0x405cb0 pans with Turn and
+  Forward/Back, so with the Xbox profile (turning on the right stick) it took one axis from
+  each stick; while the player's map is open (robot data +0x310) Jink left/right (the left
+  stick's X, A/D) set the Turn bits too, and the right stick (`dinput::player_pad`, 25% dead
+  zone) sets Turn and Forward/Back in all four directions.
 - `menupad.rs`: menus by gamepad (issue #8). The main menu knows only the mouse: the window
   procedure passes WM_MOUSEMOVE to 0x40bb40 and buttons to 0x40bbe0, which test the items of
   the menu [0x511e44] (4 panels: items +0xc, count +0x10; item 0x2c bytes: x +8, y +0xc,
@@ -623,6 +701,23 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   mode. Players switch it in Preferences ("Widescreen" in 3DFX Options, REG_DWORD
   `Widescreen` in the game's key, default on). `FCOP_WIDE=0` off, `FCOP_WIDE=<aspect>` forces one. Dialog overlays stay 4:3 in the
   middle of a wide frame (`window::overlay_span`). Alt+Enter toggles borderless fullscreen (and saves it).
+- `anim.rs`: smooth model animations (issue #65; REG_DWORD `AnimationInterpolation`, default on,
+  `FCOP_ANIM=0/1`, "Smooth Animations" in Advanced Graphics; only with pictures in between,
+  `fps::shown_time`). A draw record's animation frame is +0x48 (i16); the logic changes it every
+  8...32 ticks (mostly 16-24, `FCOP_ANIM_LOG=1`). The hook of model_draw 0x4280a0 notes each
+  record's frame changes in the game's own frame (by game time) and draws pictures between the
+  last two frames: a change at t moves from a frame before t over the time since the change
+  before (at most 32 ticks; after a pause the last move's), cut short by a known next change.
+  Models in parts (flag 0x2000000, the robot (legs record [actor +0xb4] + 0x28, upper body
+  actor + 0x28, one model) and soldiers): the hook of 0x428380(part, info, table, frame) runs it
+  for both frames (arguments and registers put back between) and blends the part's matrices at
+  0x4a05c0 + 0x30 * part (3x3 16.16, place at +0x24) as quaternions, places straight. Blending
+  the channels (Euler angles, many near 2048 = half a turn; table[u16 index + frame]) one by
+  one made the legs flail: two forms of nearly the same pose turned wildly in between.
+  Others: vertex and normal lists per frame ([[model +0x1c / +0x20] + 4 + 4 * frame], count
+  then x y z pad i16) blended into our guest memory at 0x7e000000
+  (`anim::SCRATCH`), the frame's table entries pointed there while drawn. M2C has only parts.
+  Another model in the record or a record not drawn in the last frames: no blend.
 - `fps.rs`: the mission frame rate. The game's logic stays at its 8 ticks a frame (clock:
   1/300 s ticks from QPC, 0x4130c0; mission loop 0x406820, frame 0x407360): it computes
   (rate * ticks) >> 8 in many places, and shorter frames broke hits, effects, hovering...
@@ -643,7 +738,9 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   frame, last 4 kept; only a frame 8 ticks after the last kept, as a pair of the network
   game's frames moves things evenly, its single frames do not) 10 ticks behind the newest frame, as far as the clock went on since (the
   clock's lead over the game time averaged): by game time, so uneven frames do not matter;
-  the frame's own render too. Only actors in the list now are moved (and put back): one
+  the frame's own render too. At the render block's end the real places come back, except
+  where the game itself wrote a place while drawing (0x44fd20's logic moves a robot into a
+  teleporter's target: putting the old place back undid teleports). Only actors in the list now are moved (and put back): one
   destroyed since a kept frame left memory that may be another thing's (writing old places
   there left geometry hanging in the air, a respawned Precinct Assault tower without its
   base). 0x44fd20
@@ -817,6 +914,10 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   missions (0x415e30) and shows it for the menus (0x415e00). While hidden and focused, the
   window hides it and grabs it (`window::catch_cursor`, Confined, else Locked; on Windows
   winit clips a hidden grabbed cursor to 1x1 where it is), released when the focus goes.
+- Menu loop 0x40bd00: it ran its message pump 0x414ad0 and the menu frame 0x40b390 without
+  waiting (a core busy); the pump is hooked (`user32::pump_messages`) and sleeps 1 ms a round
+  there, turn handed over (~0.1 core). 2D frames shown with V-Sync on end with glFinish
+  (`Gl::draw`): queued swaps made the menu's highlight lag behind the mouse (issue #57).
 - Spin-waits: `rt::POLL` is nonzero while a guest thread waits for its turn; generated code
   loads it at every loop head (target of a backward branch) and calls `rt_yield`.
 - `resource(type, id)` finds resources in the loaded EXE (`image::list_resources` works on
@@ -895,13 +996,98 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
 - Odd instructions: MMX is only movq/movd copies (`Cpu::mm`); `in` reads 0xff (gameport,
   nothing connected), `out` does nothing; `push/pop es` only occur in data decoded as code.
 
+- From FlukieL's fork (github.com/FlukieL/future_rust_cop, merged 2026-12-03; their rumble,
+  their winmm DualSense fallback and their "Console modern/classic" default layout were left
+  out: ours are `rumble.rs`, `dualsense.rs` and the Xbox / DualSense (PS1) profiles):
+  `vendor/gilrs-core` (gilrs-core 0.6.8 through `[patch.crates-io]`, only its WGI backend
+  changed: hotplug order, release on disconnect, Steam Input's stuck buttons and vibration;
+  `PATCH-NOTES.md`). `dinput`: one pad owns menu navigation until it lets go (`menu_state`),
+  per player a chosen pad (`PLAYER_DEVICES`: Automatic, Disabled, a device; this session only),
+  `SwapControllers`, `SteamInputCompatibility` (hides Sony pads when another is there), joystick
+  buttons named "Pad A"... in gamepad.txt. `gamepad.rs`: second bindings
+  (`gamepad-secondary.txt`, "Secondary bindings..." in the Gamepad dialog; the Xbox profile
+  resets them to D-pad turning / left-stick jinking, the PS1 one clears them). The Gamepad
+  dialog has 43 units of rows on top (pad per player, button pictures `controller_glyphs.rs`
+  from `data/controller_glyphs/`). `menumusic.rs`: a random playlist of the PC missions' music
+  (`MSIC`) plus the PS1 track, chosen in the Audio dialog. `autosave.rs`: menu progress after
+  each mission and at exit in `autosave.cfg`, loaded at start. `dshow.rs`: REG_DWORD
+  `SkipIntro` (Preferences), the credits no longer at quit (Help in the menu offers them).
+  `alternative_menu.rs` (`FCOP_ALT_MENU=1`) and `progress_stats.rs` (`progress_stats.json`):
+  an experimental shell around the main menu, hidden (not in the launcher, off at start). `fcop-launcher` (`launcher/`, its own crate
+  and workspace with egui 0.38, using `fcop::launcher` / `setup`; `theme.rs` the menu's look:
+  navy, pill buttons with a glow, Orbitron (OFL) for titles; `launcher.rs`: `fcop-launcher.cfg` beside it, backups in `fcop-backups`; in the Windows and Linux releases, not in the macOS app): it
+  installs from an image, edits registry.txt (also before the first start: the settings go
+  into the game folder made for them, `install_launcher_image` puts the game's files in beside
+  them; besides an image a folder can be chosen, a copied CD or an installed game: copied, the
+  source unchanged; Resolution: a list as Preferences', EnumDisplaySettingsW), runs `fcop --prepare`; its version in `launcher/Cargo.toml` too. `fcop --cache-only` /
+  `--prepare` / `--validate-cache <exe>` (`jit::load_cached_only`); fcop.exe itself still sets
+  up and compiles as before (the fork made Windows need the launcher; the user kept ours).
+
+- Android (PLAN.md, "Android"; branch feat/android): `android/` is its own crate and workspace
+  (cdylib `libfcop_android.so`, NativeActivity with one Java class, `android/java/.../FcopActivity.java`
+  (the file picker: "Choose CD Image..." on the error screen, `splash::choose_image`, read by
+  `setup::from_picked`; JNI in `android.rs`), `AndroidManifest.xml`, package
+  io.github.future_rust_cop.fcop); `tools/android-apk.sh` builds `target/fcop-<version>-android.apk`
+  (cargo-ndk, aapt2, aapt add -0, zipalign -P 16, ~/.android/debug.keystore; `ABIS=arm64-v8a`
+  for the phone only). SDK here: `C:/Program Files (x86)/Android/android-sdk` (NDK 28.2;
+  sdkmanager.bat fails on the spaces: call it by the short path C:\PROGRA~2\...). adb from Git
+  Bash: `MSYS_NO_PATHCONV=1`, `ANDROID_SERIAL=R5CW21NF38J` (the user's Galaxy S23 Ultra). Game
+  files and `fcop.env` (FCOP_ switches, a line each) in
+  /sdcard/Android/data/io.github.future_rust_cop.fcop/files (folders the app made itself: one
+  made by adb first is not readable); log in logcat (`adb logcat -s fcop:*`) and fcop.log there.
+  `src/android.rs`: android_main runs the game on its own thread (only it may take the
+  window's events; its 256 MB stack from RUST_MIN_STACK, set by the library's .init_array
+  entry in `android/src/lib.rs`), ends with ANativeActivity_finish (else Android restarts the
+  process). Gamepads: `platform/android_pad.rs`, fed by a hook in our winit
+  (`vendor/winit`, patched in only by android/Cargo.toml: winit made sticks touches), read by
+  `dinput::hid_pads`; in the background (winit's `suspended`) the EGL surface goes
+  (`Gl::suspend` / `resume`) and the game waits in `window::background` (sound halted, clocks
+  held); `adb shell input joystick motionevent MOVE x y` / `input gamepad keyevent
+  BUTTON_A` fake a pad (device -1). Touch controls in missions: `platform/touchpad.rs` (fingers as a
+  pad merged into player 1's in `dinput::update`, drawn by `Gl::draw_touch`, REG_DWORD
+  `TouchControls`, `FCOP_TOUCH`; its motors vibrate the phone through `FcopActivity.vibrate`). `src/start.rs` is the start for main.rs and Android. GLES 3.2 (`gl::GLSL`,
+  `noperspective` dropped: w is 1). The depth attachment is RGBA8 there (`glide::GDEPTH_PACKED`:
+  8 / z in 24 bits, mask in A): with MSAA Adreno broke on any attachment of more than 4 bytes
+  a sample beside the picture (black 3D picture, GPU fault with AO). Defaults by GPU there
+  (`platform/gpu.rs`: GL_RENDERER gives Low / Mid / High; `Setting::by_gpu`, `gpu::msaa` /
+  `gpu::filter`; desktops count as High): DepthBuffer from Mid up, MSAA 4/2/0, filtering
+  16/4/1. What a driver refuses is left out, logged once (`Glide::refused`): effects
+  whose shaders fail (`gl::optional`: `compile` then logs instead of panicking), the HDR or
+  multisampled target, the depth attachment. Taps: `adb shell input tap x y` (screen 1544x720, START
+  at 1018,456), screenshots `adb exec-out screencap -p`. A test run: switches into fcop.env
+  (`FCOP_NO_VIDEO=1`, `FCOP_INPUT=8000:click@484,303` starts the first mission), `adb push`,
+  `am force-stop` / `am start -n io.github.future_rust_cop.fcop/android.app.NativeActivity`,
+  screencap after ~40 s (loading is slow). A locked phone gives black screenshots: `svc power
+  stayon usb` (off again after: `false`), the user unlocks it. A GPU fault shows in logcat as
+  Adreno-GSL `log_gpu_snapshot`. Profiling: the app is `profileable`, `adb shell simpleperf record --app
+  io.github.future_rust_cop.fcop -e cpu-clock --trace-offcpu --call-graph fp`, symbols with a
+  build under `CARGO_PROFILE_RELEASE_STRIP=false`. Glide's batches go into a ring of buffers
+  on Android (`glide::Ring`, one a batch, reused after a fence; glBufferSubData into a buffer
+  in use made Adreno wait, even mapped unsynchronized: 33 -> 121 fps). Leave fcop.env empty after tests.
+
 ## Releases
 
-`.github/workflows/build.yml`: on windows-latest and ubuntu-22.04 (older glibc, runs on newer
-distributions; ALSA and libudev headers from apt), tests and builds at a tag `v*` (or started by
-hand: `gh workflow run build.yml`), not at every push; a tag also makes a GitHub release with `fcop-<tag>-windows-x64.zip` and
-`fcop-<tag>-linux-x64.tar.gz` (the program, README, LICENSE, `game_files/README.txt`).
-Version in Cargo.toml. Linux tested in a CachyOS VM (VMware, NAT): the host serves the
+`.github/workflows/build.yml`: on windows-latest, ubuntu-22.04 (older glibc, runs on newer
+distributions; ALSA and libudev headers from apt) and macos-latest (Apple Silicon), tests and builds at a tag `v*` (or started by
+hand: `gh workflow run build.yml`), not at every push (the macOS release file is the app,
+`tools/macos-app.sh`); `.github/workflows/macos-app.yml` builds the app when started by hand
+(`gh workflow run macos-app.yml --ref <branch>`), not at every push, kept as the run's artifact `fcop-macos-app-<sha>`; a tag also makes a GitHub release with `fcop-<tag>-windows-x64.zip` and
+`fcop-<tag>-linux-x64.tar.gz`, `fcop-<tag>-android.apk` (arm64 and x86_64, job `android` on
+ubuntu-22.04 with `tools/android-apk.sh`; signed with the release key from the secrets
+`ANDROID_KEYSTORE` (base64) / `ANDROID_KEYSTORE_PASSWORD`, kept by the user in
+`~/.android/fcop-release.jks` and `fcop-release-password.txt`: without it no update installs
+over an installed version; a tag without the secret fails), `fcop-<tag>-macos-arm64.dmg` (the app beside a link to /Applications: from Downloads it is translocated and macOS never starts it) (the program, on Windows and Linux the launcher, README, LICENSE, `game_files/README.txt`).
+Version in Cargo.toml.
+macOS (Apple Silicon, first built 2026-11-24): windows only on the main thread, so the game runs
+there (main.rs), its 256 MB stack from `build.rs` (`-stack_size`); 16 KB pages (`Memory::map`
+rounds to them); the guest space cannot be below 4 GB (__PAGEZERO), so its base is read at run
+time; the splash is the Linux one (second process, no Dock icon of its own); no fault reports
+(`catch_faults`). `tools/macos-app.sh` builds fcop.app (ad-hoc signed; its icon `assets/fcop.ico`'s
+largest picture, written by `examples/icon.rs`, made an .icns with sips and iconutil) and its .dmg (hdiutil); inside an
+app (`setup::app_folder`: the program in Contents/MacOS) the player's folder is
+~/Library/Application Support/fcop (game_files, CD images, fcop.log for stdout/stderr). The
+error window has an Open Folder button (Linux too: `xdg-open`; the child process finds the
+folder with `setup::root`). Linux tested in a CachyOS VM (VMware, NAT): the host serves the
 source by HTTP to it (copy and paste there is text only).
 
 ## Known facts about the game (from the earlier project)
@@ -921,7 +1107,7 @@ source by HTTP to it (copy and paste there is text only).
   signs). Exact s64 shadow for the fild/fistp qword memcpy idiom.
 - CD check: volume label FCOP_CD on drive D:, paths like D:\FCopLAPD\Missions\...; the CD's
   root MISSIONS folder is the Mac version (big-endian). Videos are MPEG-1 in the CD's Video
-  folder. Supported EXEs: US SHA-256 2dcdd1e7...7e5e, German bffbc4bb...74f4 (`src/ver.rs`).
+  folder. Supported EXEs: US SHA-256 2dcdd1e7...7e5e, German bffbc4bb...74f4, French 7dad6dfb...718b (`src/ver.rs`).
 
 ## Next steps
 

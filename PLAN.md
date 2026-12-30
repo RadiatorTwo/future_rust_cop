@@ -123,6 +123,10 @@ Next:
       the per-system fixes (weapon, robot physics, hover, camera turn, effects) and the
       frame limit fields are gone. Measured 144 fps, same kills as the original, camera
       moves evenly. Not yet: software renderer
+- [x] Smooth model animations (issue #65, 2026-12-05, `anim.rs`): poses blended between a
+      record's last two animation frames in pictures in between (parts' channels, vertex
+      lists). Open: a look by eye at soldiers and other missions' vertex-animated models;
+      models drawn outside model_draw (0x429830's glow points) are not blended
 - [x] Frame rate in split screen (2-player co-op on one computer, 2026-10-28): pictures draw
       both views of 0x4076d0, both cameras interpolated. Measured at 144: ~141 fps (one view
       151), both cameras move evenly (128 units a tick in frames and pictures alike).
@@ -167,7 +171,98 @@ Next:
       `fcop --splash` (checked in the VM). Gamepads checked (Xbox controller,
       wireless dongle with CachyOS' xone-dkms). Network play between Linux and Windows works
       both ways (user, 2026-10-28)
-- [ ] Android
+- [ ] Android (in three stages; branch feat/android)
+  - [x] Stage 1, it runs (2026-12-07, Galaxy S23 Ultra, Adreno 740, OpenGL ES 3.2):
+        `android/` (cdylib `libfcop_android.so`, NativeActivity, no Java then), `src/android.rs`
+        (logcat and fcop.log, `fcop.env` for FCOP_ switches, android_main's stack 256 MB
+        through RUST_MIN_STACK set when the library loads: the window's events may be taken
+        only on that thread, and a stack switch (stacker) made ART report a stack overflow
+        at JNI calls), `src/start.rs` (the start, shared with main.rs), the game files in
+        `Android/data/io.github.future_rust_cop.fcop/files/game_files` (pushed by adb or
+        copied over USB; a CD image there is unpacked as on the desktop). GLES 3.2 context
+        (`gl.rs`, shaders checked with glslangValidator: `FCOP_SHADER_DUMP=<folder>`),
+        `glTexStorage2DMultisample` for the depth attachment, `window::open` waits for the
+        window (Android gives it only once resumed), touch = left mouse button, Back = Escape.
+        `tools/android-apk.sh` builds the APK (cargo-ndk, aapt2, zipalign -P 16, debug key).
+        Compiling takes 1.7 s on the phone. Menu, intro videos and the first mission run.
+  - [x] The 3D picture black (or without models) with the depth buffer and MSAA both on, on
+        Adreno; with AO a GPU fault (2026-12-07). The depth attachment beside the picture:
+        with MSAA Adreno takes none of more than 4 bytes a sample there (RG32F, RGBA16F,
+        RGBA32F broke it; R32F and RG16F did not; the RGBA16F picture with HDR is fine). On
+        OpenGL ES it is RGBA8 now: 8 / z as 24 bits in RGB, the mask in A, blended apart
+        (`glide::GDEPTH_PACKED`, read by `ao::COMMON`'s G()). Checked on the phone: depth
+        buffer, AO, lights, HDR with MSAA 4x, the depth (`FCOP_GBUFFER=depth`) smooth.
+  - [x] Other phones (2026-12-07, without devices to test): the Depth Buffer is off by default
+        on Android (all effects off then); a driver refusing something turns only that off
+        (logged once): an effect's shaders (`gl::optional`, `glide::effect`), the RGBA16F
+        target (no HDR), the multisampled one (no MSAA), the depth attachment (no depth
+        effects). README asks for issues with fcop.log (it names the GPU).
+  - [x] An error before the window (no game files...) is shown (2026-12-07): the start
+        window's error screen (`splash.rs`, as Linux draws it) in the app's own process, its
+        only event loop then; Close (tap) or Back ends the app. Checked on the phone.
+  - [ ] Stage 2:
+    - [x] Gamepads (2026-12-07): gilrs has no Android backend and winit made a stick's motion
+          events touches. Our winit (`vendor/winit`, only in android/Cargo.toml's
+          `[patch.crates-io]`, PATCH-NOTES.md) offers each input event to a hook first;
+          `platform/android_pad.rs` takes pads' events (sticks X/Y, Z/RZ, triggers, hat, button
+          keys; Back stays the phone's) and `dinput::hid_pads` lists them as it lists the
+          DualSense over HID. Checked with `adb shell input joystick motionevent` / `input
+          gamepad keyevent`: menu navigation, walking forward, the gun. Not with a real pad
+          (none here). Open: unplugged pads stay listed (Android says nothing without Java),
+          names are "Gamepad n", Sony pads not known as such.
+    - [x] Pause/resume (2026-12-07): in the background (winit's `suspended`) the EGL surface
+          goes (`Gl::suspend`, the context and its textures stay), the game waits in
+          `window::pump` (`background`), sound halts where it is (`dsound::halt`: silence, no
+          play cursor moves) and the guest clocks stand still (`kernel32::set_guest_us`). Back
+          (`resumed`): a new surface on the new window (`Gl::resume`), the last picture shown.
+          Checked on the phone: in the menu (twice) and in the first mission (it goes on where
+          it was). A new activity in the same process still ends the process (Android starts
+          the app afresh).
+    - [x] A file picker for the CD image (2026-12-07): one Java class after all
+          (`android/java/.../FcopActivity.java`, extends NativeActivity: the picker's result
+          comes only to onActivityResult; built by javac and d8 in `tools/android-apk.sh`).
+          The error screen without game files has "Choose CD Image..." (`splash::choose_image`,
+          on the game's event loop through `window::pump_with`: one event loop a process);
+          the picker's file descriptor goes to `setup::from_picked` (`Iso::from_file`, no copy
+          of the image) in a thread, then the game starts. JNI (`jni` 0.22) in `android.rs`:
+          `pickImage`, the static `picked`, `end` (finish; ANativeActivity_finish got a JNI
+          reference instead of the ANativeActivity). Checked on the phone with the US image
+          from Downloads: extracted in under 3 s, the intro plays; cancelling shows the error
+          again, Close ends the app. A file in a cloud (no seekable descriptor) gets an error
+          asking to copy it onto the phone (not tried).
+  - [ ] Stage 3: touch controls for missions, effects by GPU, vibration.
+    - [x] Touch controls (2026-12-07, `platform/touchpad.rs`): while a mission is played and no
+          dialog is open, fingers are a gamepad: a floating stick on the left, a drag on the
+          right as the right stick, buttons Fire, Heavy, Special, Jump, Target, Action and a top
+          row Pause, Map, View, Morph (the bottom right corner stays free for the HUD's weapon
+          picture). Merged into player 1's pad in `dinput::update` (or a pad "Touch" of its
+          own), so gamepad.txt's bindings apply. Drawn by `Gl::draw_touch` from a picture at
+          half the window's size, made again only on a change; a real pad's input hides it.
+          REG_DWORD `TouchControls` (default on on Android), `FCOP_TOUCH=0/1`. Checked on the
+          phone: walking, firing.
+    - [ ] Vibration: the touch pad's motors go to the phone's vibrator (`touchpad::rumble`,
+          `FcopActivity.vibrate`, VIBRATE permission). Built, not felt yet.
+    - [x] Effects by GPU (2026-12-13, `platform/gpu.rs`): the GL renderer string gives a class
+          (Adreno 730+ / 8xx, Immortalis, Mali-G710+ High; Adreno 640...725, Mali-G77/G78/G6xx,
+          Xclipse Mid; the rest and unknown Low; unit tested), which sets the defaults only
+          (registry.txt and FCOP_ switches stay above them): High the desktop's (depth buffer,
+          MSAA 4x, anisotropic 16x), Mid depth buffer, MSAA 2x, 4x, Low none, trilinear. The
+          effects stay off by default everywhere. Measured on the Adreno 740 (1544x720, M2C
+          start, V-Sync off, ms a picture): no depth buffer 1.4, depth buffer 2.3, on top of it
+          lights 3.6, tonemap AgX 3.9, perspective 4.8, bloom 5.0, shadow map (Medium) 5.3, AO
+          7.2, screen-space shadows 7.6, heat 2.4, all 12.4 (81 fps); the phone warms up, a
+          few tenths are noise. Mid and Low are guesses (no devices).
+    - [x] Frame rate on Adreno (2026-12-07): ~33 fps standing in the first mission even
+          with no effects (14 in fights, the user). simpleperf (the app is `profileable`;
+          `CARGO_PROFILE_RELEASE_STRIP=false` keeps the symbols) showed the game thread
+          waiting for the GPU 40% of its time in `Glide::flush`: glBufferSubData into the
+          vertex buffer the GPU still drew from. On Android each batch gets new storage
+          (glBufferData): 121 fps unlimited (the display's 120 Hz). Allocating that storage was
+          ~11% of the thread's busy time: since 2026-12-13 a ring of buffers (`glide::Ring`,
+          one a batch, written again once a fence says the GPU finished the picture that drew
+          from it; it grows while none is free): flush 4.7% -> 1.3% of the thread, allocation
+          gone (60 fps, standing at the M2C start). A range mapped with MAP_UNSYNCHRONIZED
+          in one buffer was tried first: Adreno still waited (flush 44%). Fights not measured.
 - [ ] Texture quality (options in Preferences through `dialog/extend.rs`). The source has
       no more colour than Glide gets: mission files hold each 256x256 page as a `Cbmp`
       resource with `PX16` (16-bit PlayStation 1555 pixels), a 256-entry 16-bit palette
@@ -233,9 +328,16 @@ Next:
 - [x] German version (2026-11-02): recognised by SHA-256, US addresses moved by
       `data/map-de.txt` (`src/ver.rs`, `examples/vermap.rs`); UDF CD images (`src/iso.rs`).
       Plays like the US one (menu, missions, graphics, sound, input)
-- [ ] German version: check our rows in Preferences / pause bar with the longer German
+- [x] French version (2026-12-09): SHA-256 and `data/map-fr.txt`; installs from its CD image
+      (launcher too), first mission plays. Its save dialog's unused slot "-VIDE-"
+- [ ] German / French version: check our rows in Preferences / pause bar with the longer German
       texts; save games and network play between German and US untested (network likely
       incompatible)
+- Languages (looked at 2026-12-07, nothing built, the user's choice): the "USA, Europe" CD
+  (same files as the US ISO) is English only, its EXE has only `Legal_e.bmp` and no language
+  switch. Each language was its own CD: the German one has its own EXE, febmp.bin, missions
+  (German voices in `snds`, same chunks) and loading pictures; the videos are the same.
+  A language choice would only pick between versions the player has.
 
 ### 2a. Modern graphics effects (Glide only, planned 2026-11-04)
 
@@ -667,6 +769,24 @@ motion blur from the interpolated actors, sharper sprites (perspective-correct, 
 textures), wet streets / reflections in dark missions.
 
 ### 3. Smaller open points
+
+- [x] Gamepad vibration (issue #62, the user 2026-12-02; done 2026-12-03, `rumble.rs`). The PC
+      version has none to restore: joy_init 0x412590 asks each pad for DIDC_FORCEFEEDBACK (flag
+      [0x49fe38]); 0x4128a0 makes three DirectInput effects, but nothing ever starts them. So it
+      is the PS1 version's, from its EXE (SLUS_007.39 on the user's PS1 image, the same SHA-256
+      as the community reference `FutureCop-PS1-Rumble-Reference`, checked against it): only
+      the transform (small motor) and damage (h, decayed by the camera, large motor h + 90)
+      turn a motor on, plus the Vibration option's moment; a 1 s deadline per request; pause
+      stops all. No gunfire rumble (the review was wrong: the PS1 sends zeros while firing).
+      Checked by script: `hurt` gives h 450 and requests 524, 508 ... down 16 a frame, then
+      0 after the overshoot; a transform keeps small on 51 frames (1.36 s; the PS1 1.30 s); a
+      hit during a transform waits for its end (special camera, as the reference's C03).
+      Not yet tried on a real pad (gilrs' force feedback for Xbox and others, the DualSense's
+      output report over USB and Bluetooth). Perhaps later: a strength setting.
+      Advanced Rumble (the user 2026-12-03, ours, off by default): explosions (area_damage
+      0x42f170) and firing (player_weapon_fire 0x458ed0), by the weapon's reload time, four
+      weapons by their id. Destroyed things (actor_destroy 0x41a2c0, the user: buildings
+      blowing up on their own do no area damage) by their max health and distance. All 12 weapons fired by script (unlock cheat, the menu's arrows)
 
 - [x] Debug cheats (`cheats.rs`, 2026-10-27): `win`, `lose`, `health`, `ammo` by name in
       FCOP_INPUT and on Shift+F1...F4 in a `--features cheats` build. Ideas: invulnerable

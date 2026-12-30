@@ -9,3 +9,9 @@ shot/
 /*.img
 /*.cue
 game_files_us/
+.DS_Store
+.graphify/
+.graphifyignore
+/launcher/target/
+/android/target/
+/android/jniLibs/

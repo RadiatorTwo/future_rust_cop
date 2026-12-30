@@ -21,6 +21,33 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+/// What `compile_cached` is doing, for a progress display.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    /// lifting: `done` of `total` functions lifted
+    Lift,
+    /// compiling: `done` of `total` functions compiled
+    Compile,
+    /// linking the machine code (from the cache, or just compiled)
+    Link,
+}
+
+static PROGRESS: std::sync::OnceLock<fn(Step, usize, usize)> = std::sync::OnceLock::new();
+
+/// `f(step, done, total)` is called now and then while compiling (from any thread).
+pub fn on_progress(f: fn(Step, usize, usize)) {
+    let _ = PROGRESS.set(f);
+}
+
+fn progress(step: Step, done: usize, total: usize) {
+    if let Some(f) = PROGRESS.get() {
+        f(step, done, total);
+    }
+}
+
+/// How often (in functions) progress is reported.
+const EVERY: usize = 256;
+
 pub struct Compiled {
     _module: JITModule,
     enter: extern "C" fn(*mut Cpu, *const u8),
@@ -67,6 +94,17 @@ pub fn compile(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32, Hook)]
 /// it is valid for: what made it, our program and the game's EXE). A file with another key is
 /// replaced.
 pub fn compile_cached(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32, Hook)], cache: Option<(&Path, [u8; 32])>) -> Compiled {
+    compile_inner(prog, smc, code, hooks, cache, false).expect("compilation is enabled")
+}
+
+/// Link cached guest functions without lifting or recompiling those functions. Runtime hook
+/// stubs and trampolines are still compiled. Returns None when the cache is missing,
+/// incompatible or disabled by instrumentation.
+pub fn load_cached_only(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32, Hook)], cache: (&Path, [u8; 32])) -> Option<Compiled> {
+    compile_inner(prog, smc, code, hooks, Some(cache), true)
+}
+
+fn compile_inner(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32, Hook)], cache: Option<(&Path, [u8; 32])>, cache_only: bool) -> Option<Compiled> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed").unwrap();
     flags.set("is_pic", "false").unwrap();
@@ -143,13 +181,31 @@ pub fn compile_cached(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32,
     // addresses are constants in it)
     let cache = cache.filter(|_| rt::count_file().is_none());
     let mut blobs = cache.and_then(|(path, key)| load(path, &key));
+    // A matching header alone is not enough: every lifted function must have exactly
+    // one blob for the declarations in this process. Reject incomplete or duplicate
+    // entries before asking Cranelift to link them.
+    let expected: std::collections::BTreeSet<u32> = prog.fns.keys().map(|&addr| id_of(addr).as_u32()).collect();
+    if blobs.as_ref().is_some_and(|items| {
+        let actual: std::collections::BTreeSet<u32> = items.iter().map(|item| item.id.as_u32()).collect();
+        items.len() != expected.len() || actual != expected
+            || items.iter().any(|item| item.align == 0 || !item.align.is_power_of_two())
+    }) {
+        blobs = None;
+    }
     stats.cached = blobs.is_some();
+    if cache_only && blobs.is_none() {
+        return None;
+    }
     let blobs = match blobs.take() {
         Some(b) => b,
         None => {
             // lifting: one thread (the decoder's cache is shared)
             let mut lifted: Vec<(u32, FuncId, Function)> = Vec::with_capacity(prog.fns.len());
-            for (&addr, f) in &prog.fns {
+            let total = prog.fns.len();
+            for (k, (&addr, f)) in prog.fns.iter().enumerate() {
+                if k % EVERY == 0 {
+                    progress(Step::Lift, k, total);
+                }
                 let id = id_of(addr);
                 ctx.func.signature = guest_sig.clone();
                 ctx.func.name = UserFuncName::user(0, id.as_u32());
@@ -217,6 +273,7 @@ pub fn compile_cached(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32,
             blobs
         }
     };
+    progress(Step::Link, 0, blobs.len());
     for b in &blobs {
         module.define_function_bytes(b.id, b.align, &b.bytes, &b.relocs).expect("defining a compiled function");
     }
@@ -298,7 +355,7 @@ pub fn compile_cached(prog: &Program, smc: &Smc, code: &mut Code, hooks: &[(u32,
     // in the order of `originals`: the stubs' indices
     assert_eq!(hooks.len(), originals.len(), "a function hooked twice");
     let _ = DISPATCH.set(Dispatch { table, foreign_stub, enter, hooks });
-    Compiled { _module: module, enter, fns, stats }
+    Some(Compiled { _module: module, enter, fns, stats })
 }
 
 /// Compile the lifted functions on every core; the results in their order.
@@ -307,6 +364,8 @@ fn compile_all(isa: &dyn cranelift_codegen::isa::TargetIsa, lifted: Vec<(u32, Fu
     let work: Vec<Mutex<Option<(u32, FuncId, Function)>>> = lifted.into_iter().map(|l| Mutex::new(Some(l))).collect();
     let done: Vec<Mutex<Option<(u32, FuncId, Result<Blob, String>)>>> = (0..n).map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
+    let finished = AtomicUsize::new(0);
+    progress(Step::Compile, 0, n);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -331,6 +390,10 @@ fn compile_all(isa: &dyn cranelift_codegen::isa::TargetIsa, lifted: Vec<(u32, Fu
                         Err(e) => Err(format!("{:?}", e.inner)),
                     };
                     *done[k].lock().unwrap() = Some((addr, id, r));
+                    let f = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                    if f % EVERY == 0 || f == n {
+                        progress(Step::Compile, f, n);
+                    }
                 }
             });
         }
@@ -346,8 +409,21 @@ fn compile_all(isa: &dyn cranelift_codegen::isa::TargetIsa, lifted: Vec<(u32, Fu
 
 const MAGIC: &[u8; 8] = b"FCOPJIT1";
 
-/// The relocation kinds the x86-64 code uses (their numbers in the file).
-const RELOCS: [Reloc; 6] = [Reloc::Abs4, Reloc::Abs8, Reloc::X86PCRel4, Reloc::X86CallPCRel4, Reloc::X86CallPLTRel4, Reloc::X86GOTPCRel4];
+/// The relocation kinds the x86-64 and the AArch64 (Apple Silicon) code use (their numbers in
+/// the file: new kinds go at the end).
+const RELOCS: [Reloc; 11] = [
+    Reloc::Abs4,
+    Reloc::Abs8,
+    Reloc::X86PCRel4,
+    Reloc::X86CallPCRel4,
+    Reloc::X86CallPLTRel4,
+    Reloc::X86GOTPCRel4,
+    Reloc::Arm64Call,
+    Reloc::Aarch64AdrGotPage21,
+    Reloc::Aarch64Ld64GotLo12Nc,
+    Reloc::Aarch64AdrPrelPgHi21,
+    Reloc::Aarch64AddAbsLo12Nc,
+];
 
 fn save(path: &Path, key: &[u8; 32], blobs: &[Blob]) {
     let mut out = Vec::with_capacity(blobs.iter().map(|b| b.bytes.len() + 24 * b.relocs.len() + 16).sum::<usize>() + 48);
@@ -407,7 +483,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn bytes(&mut self, n: usize) -> Option<&[u8]> {
-        let b = self.data.get(self.at..self.at + n)?;
+        let b = self.data.get(self.at..self.at.checked_add(n)?)?;
         self.at += n;
         Some(b)
     }
@@ -426,6 +502,10 @@ fn load(path: &Path, key: &[u8; 32]) -> Option<Vec<Blob>> {
         return None;
     }
     let n = r.u32()?;
+    // Every entry has at least four u32 fields, even with no code or relocations.
+    if n as usize > (data.len() - r.at) / 16 {
+        return None;
+    }
     let mut blobs = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let id = FuncId::from_u32(r.u32()?);
@@ -433,6 +513,10 @@ fn load(path: &Path, key: &[u8; 32]) -> Option<Vec<Blob>> {
         let len = r.u32()? as usize;
         let bytes = r.bytes(len)?.to_vec();
         let count = r.u32()?;
+        // Each serialized relocation requires five u32 fields and one i64.
+        if count as usize > (data.len() - r.at) / 28 {
+            return None;
+        }
         let mut relocs = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let offset = r.u32()?;

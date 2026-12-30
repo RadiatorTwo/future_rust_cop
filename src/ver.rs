@@ -1,6 +1,6 @@
 //! Versions of FCopLAPD.exe. Everything we know about the game is by the addresses of the US
 //! version (data/functions.json, data/symbols.txt, the hooks and the game's data we read).
-//! Other versions are the same code linked again (the German one: built a week later, its
+//! Other versions are the same code linked again (the German and French ones: built a week later, its
 //! functions and data a few bytes elsewhere, a few functions changed): `data/map-*.txt` gives
 //! each US address's place there (`examples/vermap.rs` makes it from both EXEs; only addresses).
 //! A US address is a `Us`; `at` is where it is in the version that runs.
@@ -14,12 +14,17 @@ pub struct Version {
     map: Option<&'static str>,
 }
 
-pub const VERSIONS: [Version; 2] = [
+pub const VERSIONS: [Version; 3] = [
     Version { sha256: "2dcdd1e78b99947d125712e1a159548e6f5f3929020c29af9e156314ed1c7e5e", name: "US", map: None },
     Version {
         sha256: "bffbc4bb437d7b804b1f7f91794d77271cab68ec56474277d68b3d01536a74f4",
         name: "German",
         map: Some(include_str!("../data/map-de.txt")),
+    },
+    Version {
+        sha256: "7dad6dfb8a33d299c3d34f8769704edb4ffd1d0c9aa5a1aed95717577f46718b",
+        name: "French",
+        map: Some(include_str!("../data/map-fr.txt")),
     },
 ];
 

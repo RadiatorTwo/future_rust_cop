@@ -5,6 +5,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Build only this platform (all: every one)'
+        type: choice
+        default: all
+        options: [all, windows, linux, macos, android]
 
 permissions:
   contents: write
@@ -14,6 +20,7 @@ env:
 
 jobs:
   windows:
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,12 +30,14 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build the launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
       - name: Package
         shell: pwsh
         run: |
           $name = "fcop-$env:VERSION-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/fcop.exe, README.md, LICENSE $name
+          Copy-Item target/release/fcop.exe, launcher/target/release/fcop-launcher.exe, README.md, LICENSE $name
           Copy-Item -Recurse dist/game_files $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
       - uses: actions/upload-artifact@v4
@@ -37,6 +46,7 @@ jobs:
           path: fcop-*.zip
 
   linux:
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'linux'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -48,11 +58,13 @@ jobs:
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build the launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
       - name: Package
         run: |
           name="fcop-$VERSION-linux-x64"
           mkdir "$name"
-          cp target/release/fcop README.md LICENSE "$name"
+          cp target/release/fcop launcher/target/release/fcop-launcher README.md LICENSE "$name"
           cp -r dist/game_files "$name"
           tar czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
@@ -60,9 +72,72 @@ jobs:
           name: linux
           path: fcop-*.tar.gz
 
+  macos:
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: Build the app
+        run: |
+          ./tools/macos-app.sh
+          mv target/fcop-*-macos.dmg "fcop-$VERSION-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: fcop-*.dmg
+
+  android:
+    if: inputs.only == '' || inputs.only == 'all' || inputs.only == 'android'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # for the icon (examples/icon.rs, built for the runner)
+      - name: Libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            android -> android/target
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      # signed with the release key (secrets ANDROID_KEYSTORE, base64, and
+      # ANDROID_KEYSTORE_PASSWORD), so that a new version installs over the last; a release
+      # never goes out with a debug key
+      - name: Build the APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          FCOP_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export FCOP_KEYSTORE="$RUNNER_TEMP/release.jks"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "no release key (secret ANDROID_KEYSTORE)"; exit 1
+          fi
+          sh tools/android-apk.sh
+          mv target/fcop-*-android.apk "fcop-$VERSION-android.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: fcop-*.apk
+
   release:
     if: github.ref_type == 'tag'
-    needs: [windows, linux]
+    needs: [windows, linux, macos, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -73,4 +148,6 @@ jobs:
           files: |
             fcop-*.zip
             fcop-*.tar.gz
+            fcop-*.dmg
+            fcop-*.apk
           generate_release_notes: true

@@ -1,0 +1,3 @@
+// Windows resources of fcop.exe and fcop-launcher.exe (build.rs, launcher/build.rs):
+// the program's icon, id 1 (src/icon.rs loads it for the windows)
+1 ICON "fcop.ico"

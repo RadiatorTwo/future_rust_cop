@@ -42,6 +42,7 @@ static START: Mutex<Option<[u64; 4]>> = Mutex::new(None);
 /// Hook of the mission loop.
 pub fn mission_loop(c: &mut Cpu) {
     *START.lock().unwrap() = None;
+    super::progress_stats::mission_started();
     call_original(c, MISSION_LOOP.at());
 }
 
@@ -261,6 +262,7 @@ pub fn load(c: &mut Cpu) {
         kernel32::set_object_states(&states);
         kernel32::set_guest_us(clock);
         super::fps::forget();
+        super::rumble::reset();
         Ok(Ok(()))
     };
     match read() {

@@ -113,26 +113,28 @@ pub fn set_perspective(on: bool) {
     PERSPECTIVE.set(on);
 }
 
-/// The saved choice (default: anisotropic 16x); `FCOP_FILTER=<n>` overrides it.
+/// The saved choice (default: anisotropic 16x, on Android by GPU); `FCOP_FILTER=<n>`
+/// overrides it.
 pub fn filtering() -> u32 {
     if let Some(n) = std::env::var("FCOP_FILTER").ok().and_then(|v| v.parse().ok()) {
         return n;
     }
     let v = super::advapi32::value("", "TextureFilter").and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)));
-    v.filter(|v| FILTER_CHOICES.contains(v)).unwrap_or(16)
+    v.filter(|v| FILTER_CHOICES.contains(v)).unwrap_or_else(super::gpu::filter)
 }
 
 /// Multisample anti-aliasing: samples per pixel (0 off).
 pub const MSAA_CHOICES: &[u32] = &[0, 2, 4, 8];
 static MSAA: AtomicU32 = AtomicU32::new(4);
 
-/// The saved choice (REG_DWORD `Msaa`, default 4x); `FCOP_MSAA=<n>` overrides it.
+/// The saved choice (REG_DWORD `Msaa`, default 4x, on Android by GPU); `FCOP_MSAA=<n>`
+/// overrides it.
 pub fn msaa() -> u32 {
     if let Some(n) = std::env::var("FCOP_MSAA").ok().and_then(|v| v.parse().ok()) {
         return n;
     }
     let v = super::advapi32::value("", "Msaa").and_then(|(_, d)| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)));
-    v.filter(|v| MSAA_CHOICES.contains(v)).unwrap_or(4)
+    v.filter(|v| MSAA_CHOICES.contains(v)).unwrap_or_else(super::gpu::msaa)
 }
 
 /// Preferences' OK: saved, and used from the next frame on.
@@ -230,6 +232,8 @@ struct GlBack {
     /// where the next batch goes in `vbo` (bytes): batches are appended, the buffer is only
     /// made anew (orphaned) when full, so the driver does not allocate at every flush
     vbo_at: usize,
+    /// on Android the batches' buffers instead (`Ring`)
+    ring: Ring,
     /// every texture, 256x256 at most, in one array: rgb premultiplied by coverage and the
     /// coverage, with mipmaps (see the module)
     array: glow::Texture,
@@ -254,6 +258,8 @@ struct GlBack {
     bloom: Option<super::bloom::Bloom>,
     motion: Option<super::motion::Motion>,
     tonemap: Option<super::tonemap::Pass>,
+    /// what this device's driver refused (`REFUSED_*`): not tried again
+    refused: u16,
 }
 
 /// A batch's drawing as `flush` decided it, for either backend.
@@ -288,6 +294,14 @@ pub(super) struct Draw<'a> {
     /// lit smoke: lights' places and reach, colours, focal length
     pub smoke: Option<(&'a [f32], &'a [f32], f32)>,
 }
+
+/// The depth attachment's format: z in R, the mask in G. OpenGL ES (Android): RGBA8, 8 / z
+/// as 24 bits in RGB and the mask in A (`ao::COMMON`'s G() reads both): on Adreno (740) with
+/// MSAA every attachment there of more than 4 bytes a sample (RG32F, RGBA16F, RGBA32F) broke
+/// the depth buffer (the 3D picture black or without models, with AO a GPU fault); R32F and
+/// RG16F did not, but 16-bit floats are too coarse for z.
+const GDEPTH_PACKED: bool = cfg!(target_os = "android");
+const GDEPTH_FORMAT: u32 = if GDEPTH_PACKED { glow::RGBA8 } else { glow::RG32F };
 
 /// The depth attachment, and a framebuffer with only the colour of the one drawn into (the
 /// AO is applied through it: the depth is read meanwhile).
@@ -352,6 +366,7 @@ uniform vec3 key;
 uniform int linear_filter;
 uniform int edge;      // how the chroma key's soft edge is applied (see `flush`)
 uniform int gmode;     // the depth attachment: 0 not written, 1 depth, 2/3 mask (blended/additive)
+uniform int gblend;    // the picture is blended (OpenGL ES: the depth attachment always is)
 uniform int zonly;     // the depth buffer's own pass: 1 everything, 2 where alpha >= 0.75
 in vec4 vcol;
 noperspective in float vinvz;
@@ -545,8 +560,27 @@ void main() {
         float grey = dot(color.rgb, vec3(0.3, 0.5, 0.2)) * 0.35;
         color.rgb = veffect == 0u ? vec3(grey) : kinds[min(veffect, 7u)];
     }
-    if (gmode == 1) gbuf = vec4(vinvz > 0.0 ? 1.0 / vinvz : 0.0, 0.0, 0.0, step(0.5, a));
-    else gbuf = vec4(0.0, clamp(2.0 * (gmode == 3 ? max(c.r, max(c.g, c.b)) : a), 0.0, 1.0), 0.0, 0.0);
+    if (gmode == 1) {
+        float gz = vinvz > 0.0 ? 1.0 / vinvz : 0.0;
+#ifdef GL_ES
+        // RGBA8 (`GDEPTH_FORMAT`): 8 / z as 24 bits in RGB, the mask in A (cleared by the
+        // blend: 0, 1 - alpha); always blended, alpha 1 where the picture is not
+        float n = gz > 0.0 ? round(clamp(8.0 / gz, 0.0, 1.0) * 16777215.0) : 0.0;
+        float hi = floor(n / 65536.0);
+        float mid = floor((n - hi * 65536.0) / 256.0);
+        gbuf = vec4(vec3(hi, mid, n - hi * 65536.0 - mid * 256.0) / 255.0, gblend != 0 ? step(0.5, a) : 1.0);
+#else
+        gbuf = vec4(gz, 0.0, 0.0, step(0.5, a));
+#endif
+    }
+    else {
+        float m = clamp(2.0 * (gmode == 3 ? max(c.r, max(c.g, c.b)) : a), 0.0, 1.0);
+#ifdef GL_ES
+        gbuf = vec4(0.0, 0.0, 0.0, m);
+#else
+        gbuf = vec4(0.0, m, 0.0, 0.0);
+#endif
+    }
 }
 "#;
 
@@ -556,6 +590,92 @@ pub(super) const VERTEX: usize = 22;
 const VBO_SIZE: usize = 16 << 20;
 
 use super::effects::Effect;
+
+/// Android: the vertex buffers the batches go into, one a batch in turn. Adreno waited for the
+/// GPU at every write into a buffer it still drew from (glBufferSubData ~40% of the game
+/// thread; a range mapped unsynchronized too), and new storage for each batch cost ~14% of it.
+/// A buffer is written again only when the GPU has finished the picture that last drew from
+/// it (a fence at each grBufferSwap); while none is free the ring grows.
+#[derive(Default)]
+struct Ring {
+    /// buffer, its size, the picture that last drew from it (0: none)
+    bufs: Vec<(glow::Buffer, usize, u64)>,
+    next: usize,
+    /// the picture drawn now (from 1) and the last one the GPU has finished
+    picture: u64,
+    done: u64,
+    fences: std::collections::VecDeque<(u64, glow::Fence)>,
+}
+
+/// Buffers at most in the ring: past it a batch waits for the GPU.
+const RING_MAX: usize = 4096;
+
+impl Ring {
+    /// Write a batch into the next free buffer and bind it, with the vertex layout.
+    fn put(&mut self, gl: &glow::Context, bytes: &[u8]) {
+        unsafe {
+            if self.picture == 0 {
+                self.picture = 1;
+            }
+            self.poll(gl, false);
+            if self.bufs.get(self.next).is_none_or(|b| b.2 > self.done) {
+                if self.bufs.len() < RING_MAX {
+                    let b = gl.create_buffer().expect("GL buffer");
+                    self.bufs.insert(self.next, (b, 0, 0));
+                } else {
+                    while self.bufs[self.next].2 > self.done && self.poll(gl, true) {}
+                }
+            }
+            let b = &mut self.bufs[self.next];
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(b.0));
+            if b.1 < bytes.len() {
+                b.1 = bytes.len().next_power_of_two().max(64 << 10);
+                gl.buffer_data_size(glow::ARRAY_BUFFER, b.1 as i32, glow::STREAM_DRAW);
+            }
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
+            b.2 = self.picture;
+            vertex_layout(gl);
+            self.next = (self.next + 1) % self.bufs.len();
+        }
+    }
+
+    /// A picture's commands are all given (grBufferSwap).
+    fn end_picture(&mut self, gl: &glow::Context) {
+        unsafe {
+            if self.picture == 0 {
+                return;
+            }
+            if let Ok(f) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                self.fences.push_back((self.picture, f));
+            }
+            self.picture += 1;
+        }
+    }
+
+    /// Take the fences the GPU has passed; `wait`: wait for the oldest (false: none left or
+    /// it timed out).
+    fn poll(&mut self, gl: &glow::Context, wait: bool) -> bool {
+        unsafe {
+            while let Some(&(n, f)) = self.fences.front() {
+                let r = if wait {
+                    gl.client_wait_sync(f, glow::SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000)
+                } else {
+                    gl.client_wait_sync(f, 0, 0)
+                };
+                if r != glow::ALREADY_SIGNALED && r != glow::CONDITION_SATISFIED {
+                    return false;
+                }
+                gl.delete_sync(f);
+                self.fences.pop_front();
+                self.done = n;
+                if wait {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
 
 /// The batched vertices' attributes, on the vertex array and buffer bound (`VERTEX` words).
 pub(super) fn vertex_layout(gl: &glow::Context) {
@@ -589,6 +709,7 @@ struct Uniforms {
     linear_filter: Option<glow::UniformLocation>,
     edge: Option<glow::UniformLocation>,
     gmode: Option<glow::UniformLocation>,
+    gblend: Option<glow::UniformLocation>,
     ztest: Option<glow::UniformLocation>,
     zbias: Option<glow::UniformLocation>,
     zonly: Option<glow::UniformLocation>,
@@ -617,6 +738,7 @@ impl Uniforms {
             linear_filter: u("linear_filter"),
             edge: u("edge"),
             gmode: u("gmode"),
+            gblend: u("gblend"),
             ztest: u("ztest"),
             zbias: u("zbias"),
             zonly: u("zonly"),
@@ -865,6 +987,7 @@ impl GlBack {
                 vao,
                 vbo,
                 vbo_at: 0,
+                ring: Ring::default(),
                 array,
                 alpha,
                 stale: false,
@@ -880,21 +1003,25 @@ impl GlBack {
                 bloom: None,
                 motion: None,
                 tonemap: None,
+                refused: 0,
             }
         }
     }
 
-    /// The target made anew at w x h (`colour_format`).
-    fn retarget(&mut self, gl: &glow::Context, (w, h): (u32, u32)) {
+    /// The target made anew at w x h (`colour_format`); false: the driver does not take the
+    /// format as a target.
+    fn retarget(&mut self, gl: &glow::Context, (w, h): (u32, u32)) -> bool {
         self.drop_gbuffer(gl);
         let (format, kind) = colour_format();
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.color));
             gl.tex_image_2d(glow::TEXTURE_2D, 0, format as i32, w as i32, h as i32, 0, glow::RGBA, kind, glow::PixelUnpackData::Slice(None));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            let made = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
+            made
         }
     }
 
@@ -922,6 +1049,14 @@ impl GlBack {
             let fbo = gl.create_framebuffer().expect("GL framebuffer");
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(rb));
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                log!("warn: no anti-aliasing (the driver does not take {samples} samples)");
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.delete_framebuffer(fbo);
+                gl.delete_renderbuffer(rb);
+                self.ms_max = 0;
+                return;
+            }
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
@@ -936,7 +1071,7 @@ impl GlBack {
             self.drop_gbuffer(gl);
             return;
         }
-        if self.gdepth.is_some() {
+        if self.gdepth.is_some() || self.refused & REFUSED_GDEPTH != 0 {
             return;
         }
         let (w, h) = (target.0 as i32, target.1 as i32);
@@ -945,21 +1080,27 @@ impl GlBack {
             let ms = self.ms.map(|m| m.2);
             let kind = if let Some(n) = ms {
                 gl.bind_texture(glow::TEXTURE_2D_MULTISAMPLE, Some(tex));
-                gl.tex_image_2d_multisample(glow::TEXTURE_2D_MULTISAMPLE, n as i32, glow::RG32F as i32, w, h, true);
+                // (OpenGL ES has only the immutable form; a new texture each time, so it fits)
+                #[cfg(not(target_os = "android"))]
+                gl.tex_image_2d_multisample(glow::TEXTURE_2D_MULTISAMPLE, n as i32, GDEPTH_FORMAT as i32, w, h, true);
+                #[cfg(target_os = "android")]
+                gl.tex_storage_2d_multisample(glow::TEXTURE_2D_MULTISAMPLE, n as i32, GDEPTH_FORMAT, w, h, true);
                 glow::TEXTURE_2D_MULTISAMPLE
             } else {
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
                     gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32);
                 }
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RG32F as i32, w, h, 0, glow::RG, glow::FLOAT, glow::PixelUnpackData::Slice(None));
+                let (layout, kind) = if GDEPTH_PACKED { (glow::RGBA, glow::UNSIGNED_BYTE) } else { (glow::RG, glow::FLOAT) };
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, GDEPTH_FORMAT as i32, w, h, 0, layout, kind, glow::PixelUnpackData::Slice(None));
                 glow::TEXTURE_2D
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.draw_fbo()));
             gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT1, kind, Some(tex), 0);
             gl.draw_buffers(&[glow::COLOR_ATTACHMENT0, glow::COLOR_ATTACHMENT1]);
             if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
-                log!("warn: no ambient occlusion (the depth attachment is not taken)");
+                log!("warn: no depth effects (the driver does not take the depth attachment)");
+                self.refused |= REFUSED_GDEPTH;
                 gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT1, kind, None, 0);
                 gl.draw_buffers(&[glow::COLOR_ATTACHMENT0]);
                 gl.delete_texture(tex);
@@ -1123,6 +1264,7 @@ impl GlBack {
                 }
             }
             gl.uniform_1_i32(u.gmode.as_ref(), d.gmode);
+            gl.uniform_1_i32(u.gblend.as_ref(), d.blend.is_some() as i32);
             gl.uniform_1_i32(u.show_effects.as_ref(), d.show_effects as i32);
             gl.uniform_1_i32(u.smoke_count.as_ref(), d.smoke.map_or(0, |l| (l.0.len() / 4) as i32));
             if let Some((pos, col, focal)) = d.smoke {
@@ -1137,9 +1279,16 @@ impl GlBack {
             let masks = || {
                 if has_gdepth {
                     match gmode {
+                        // OpenGL ES (`GDEPTH_FORMAT`): blended by its own alpha (1 where the
+                        // picture is not blended), the mask in A cleared
+                        1 if GDEPTH_PACKED => {
+                            gl.color_mask_draw_buffer(1, true, true, true, true);
+                            gl.enable_draw_buffer(glow::BLEND, 1);
+                            gl.blend_func_separate_draw_buffer(1, glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
+                        }
                         1 => gl.color_mask_draw_buffer(1, true, true, false, false),
                         2 | 3 => {
-                            gl.color_mask_draw_buffer(1, false, true, false, false);
+                            gl.color_mask_draw_buffer(1, false, !GDEPTH_PACKED, false, GDEPTH_PACKED);
                             gl.disable_draw_buffer(glow::BLEND, 1);
                         }
                         _ => gl.color_mask_draw_buffer(1, false, false, false, false),
@@ -1156,15 +1305,21 @@ impl GlBack {
                 gl.uniform_1_f32(u.zbias.as_ref(), if d.zwrite { 0.0 } else { super::zbuffer::TEST_BIAS });
             }
             let (zonly, ztest_u, zbias_u) = (u.zonly.clone(), u.ztest.clone(), u.zbias.clone());
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
             let bytes = std::slice::from_raw_parts(batch.as_ptr() as *const u8, batch.len() * 4);
-            if self.vbo_at + bytes.len() > VBO_SIZE {
-                gl.buffer_data_size(glow::ARRAY_BUFFER, VBO_SIZE.max(bytes.len()) as i32, glow::STREAM_DRAW);
+            if cfg!(target_os = "android") {
+                self.ring.put(gl, bytes);
                 self.vbo_at = 0;
+            } else {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+                if self.vbo_at + bytes.len() > VBO_SIZE {
+                    gl.buffer_data_size(glow::ARRAY_BUFFER, VBO_SIZE.max(bytes.len()) as i32, glow::STREAM_DRAW);
+                    self.vbo_at = 0;
+                }
+                // the part written was never drawn from since the buffer was made: no wait
+                // (glBufferSubData: mapping the range made the driver's thread catch up at every
+                // batch, ~0.3 ms a picture)
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, self.vbo_at as i32, bytes);
             }
-            // the part written was never drawn from since the buffer was made: no wait (glBufferSubData:
-            // mapping the range made the driver's thread catch up at every batch, ~0.3 ms a picture)
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, self.vbo_at as i32, bytes);
             let (first, count) = ((self.vbo_at / (4 * VERTEX)) as i32, (batch.len() / VERTEX) as i32);
             if d.zwrite {
                 // first the depth alone, where the alpha is at least 0.75 when it counts
@@ -1322,16 +1477,22 @@ impl Glide {
     fn resize(&mut self, ctx: &mut Ctx, a: f32, h: u32) {
         let h = h.clamp(240, 4320);
         let w = (h as f32 * a).round() as u32;
-        let changed = (w, h) != self.target || self.target_hdr != super::tonemap::hdr();
+        let hdr = super::tonemap::hdr() && !matches!(&self.back, Back::Gl(b) if b.refused & REFUSED_HDR != 0);
+        let changed = (w, h) != self.target || self.target_hdr != hdr;
         if changed {
             self.target = (w, h);
-            self.target_hdr = super::tonemap::hdr();
+            self.target_hdr = hdr;
             TARGET_HDR.store(self.target_hdr, Ordering::Relaxed);
         }
         let target = self.target;
         match (&mut self.back, ctx) {
             (Back::Gl(b), Ctx::Gl(gl)) => {
-                if changed {
+                // a device that cannot draw into RGBA16F: no HDR (the tone mapping is left out)
+                if changed && !b.retarget(gl, target) && self.target_hdr {
+                    log!("warn: no HDR (the driver does not take an RGBA16F target)");
+                    b.refused |= REFUSED_HDR;
+                    self.target_hdr = false;
+                    TARGET_HDR.store(false, Ordering::Relaxed);
                     b.retarget(gl, target);
                 }
                 // the samples may have changed in Preferences, the AO in Advanced Graphics
@@ -1951,6 +2112,7 @@ fn sst_win_open(c: &mut Cpu) -> u32 {
     if let Some(g) = &mut g {
         let (ww, wh) = super::display::render_size();
         let a = super::wide::set_aspect(Some(ww as f32 / wh.max(1) as f32));
+        log!("glide: drawn at {ww}x{wh}, aspect {a:.3}");
         with_ctx(|ctx| g.resize(ctx, a, wh));
     }
     let ok = g.is_some();
@@ -1997,6 +2159,7 @@ fn buffer_swap(_: &mut Cpu) -> u32 {
             (Back::Gl(b), Ctx::Gl(gl)) => {
                 b.resolve(gl, target);
                 b.clear_gbuffer(gl);
+                b.ring.end_picture(gl);
                 Some(Shown::Gl(b.color, target, gamma))
             }
             (Back::Vk(b), Ctx::Vk(v)) => b.finish(v).map(|view| Shown::Vk(view, target, gamma)),
@@ -2115,7 +2278,9 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             // no depth effect on: only the tone mapping, on the framebuffer drawn into
             if g.target_hdr {
                 let (target, out) = (g.target, b.draw_fbo());
-                b.tonemap.get_or_insert_with(|| super::tonemap::Pass::new(gl)).run(gl, target, out, clip, super::tonemap::curve());
+                if let Some(t) = effect(&mut b.tonemap, &mut b.refused, REFUSED_TONEMAP, "tone mapping", || super::tonemap::Pass::new(gl)) {
+                    t.run(gl, target, out, clip, super::tonemap::curve());
+                }
             }
             return;
         };
@@ -2128,7 +2293,8 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
         let map = match super::shadows::map() {
             true => {
                 let (textures, space) = ((b.array, b.alpha), (g.space.0 as f32, g.space.1 as f32));
-                b.shadow_map.get_or_insert_with(|| super::shadows::ShadowMap::new(gl)).render(gl, &casters, &next, target, space, textures)
+                effect(&mut b.shadow_map, &mut b.refused, REFUSED_SHADOW_MAP, "shadow map", || super::shadows::ShadowMap::new(gl))
+                    .and_then(|m| m.render(gl, &casters, &next, target, space, textures))
             }
             false => None,
         };
@@ -2153,10 +2319,16 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
         // FCOP_GBUFFER=shadows: the sun's shadow alone
         let ao = super::ao::enabled() && super::ao::debug_view() != 4;
         if ao || !matches!(sun, super::ao::Sun::None) {
-            b.ssao.get_or_insert_with(|| super::ao::Ssao::new(gl)).run(gl, tex, ms, target, colour, clip, ao, sun);
+            if let Some(p) = effect(&mut b.ssao, &mut b.refused, REFUSED_AO, "ambient occlusion and shadows", || super::ao::Ssao::new(gl)) {
+                p.run(gl, tex, ms, target, colour, clip, ao, sun);
+            }
         }
-        if super::lights::enabled() {
-            let (pos, col) = b.lighting.get_or_insert_with(|| super::lights::Lighting::new(gl)).run(gl, tex, ms, target, colour, clip, &merged, rays.filter(|_| !casters.is_empty()));
+        let lighting = match super::lights::enabled() {
+            true => effect(&mut b.lighting, &mut b.refused, REFUSED_LIGHTS, "dynamic lights", || super::lights::Lighting::new(gl)),
+            false => None,
+        };
+        if let Some(l) = lighting {
+            let (pos, col) = l.run(gl, tex, ms, target, colour, clip, &merged, rays.filter(|_| !casters.is_empty()));
             g.smoke_lights.retain(|l| l.0 != clip);
             // a view's box changes with the window: the oldest go
             if g.smoke_lights.len() >= 4 {
@@ -2165,7 +2337,9 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             g.smoke_lights.push((clip, pos, col));
         }
         if super::heat::enabled() {
-            b.heat.get_or_insert_with(|| super::heat::Heat::new(gl)).run(gl, tex, ms, target, colour, clip, &heat);
+            if let Some(p) = effect(&mut b.heat, &mut b.refused, REFUSED_HEAT, "heat shimmer", || super::heat::Heat::new(gl)) {
+                p.run(gl, tex, ms, target, colour, clip, &heat);
+            }
         }
         // DLSS (PLAN-RTX.md step 4): the lit picture, its depth and motion vectors; bloom and tone
         // mapping work on its output
@@ -2189,17 +2363,50 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             vk.dlss(gl, colour, tex, ms, m, target, clip, &frame);
         }
         if super::bloom::enabled() {
-            b.bloom.get_or_insert_with(|| super::bloom::Bloom::new(gl)).run(gl, tex, ms, target, colour, clip);
+            if let Some(p) = effect(&mut b.bloom, &mut b.refused, REFUSED_BLOOM, "bloom", || super::bloom::Bloom::new(gl)) {
+                p.run(gl, tex, ms, target, colour, clip);
+            }
         }
         // last: the picture back into 0..1 (the HUD follows unmapped)
         if g.target_hdr {
-            b.tonemap.get_or_insert_with(|| super::tonemap::Pass::new(gl)).run(gl, target, colour, clip, super::tonemap::curve());
+            if let Some(t) = effect(&mut b.tonemap, &mut b.refused, REFUSED_TONEMAP, "tone mapping", || super::tonemap::Pass::new(gl)) {
+                t.run(gl, target, colour, clip, super::tonemap::curve());
+            }
         }
         // the motion vectors (PLAN-RTX.md step 3): the camera's, from the depth (after the rest: FCOP_GBUFFER=motion shows them over the picture)
         if let Some(cam) = next.camera.filter(|_| super::motion::wanted() && mvec.is_none()) {
             b.motion.get_or_insert_with(|| super::motion::Motion::new(gl)).run(gl, tex, ms, target, colour, clip, next.index, cam);
         }
     }
+}
+
+/// What a device's driver refused (`Glide::refused`): left out from then on.
+const REFUSED_HDR: u16 = 1;
+const REFUSED_GDEPTH: u16 = 2;
+const REFUSED_AO: u16 = 4;
+const REFUSED_LIGHTS: u16 = 8;
+const REFUSED_HEAT: u16 = 16;
+const REFUSED_BLOOM: u16 = 32;
+const REFUSED_TONEMAP: u16 = 64;
+const REFUSED_SHADOW_MAP: u16 = 128;
+
+/// An effect's pass, made at its first use; None when the driver refused its shaders (logged
+/// once, the game goes on without it: `gl::optional`).
+fn effect<'a, T>(slot: &'a mut Option<T>, refused: &mut u16, bit: u16, name: &str, make: impl FnOnce() -> T) -> Option<&'a mut T> {
+    if *refused & bit != 0 {
+        return None;
+    }
+    if slot.is_none() {
+        match super::gl::optional(make) {
+            Some(p) => *slot = Some(p),
+            None => {
+                log!("warn: no {name} (its shaders were refused)");
+                *refused |= bit;
+                return None;
+            }
+        }
+    }
+    slot.as_mut()
 }
 
 /// Where the vertices that follow go in the frame.
