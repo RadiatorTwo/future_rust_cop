@@ -2234,7 +2234,7 @@ pub fn post_3d() {
                 super::scene::collect_view(super::wide::k());
                 let lights = std::mem::take(&mut g.lights);
                 let merged = super::lights::merged(&lights, g.target);
-                g.heat_sources.clear();
+                let mut heat = std::mem::take(&mut g.heat_sources);
                 // (emptied, its storage kept)
                 let mut casters = std::mem::take(&mut g.casters);
                 let clip = g.scissor_box(g.state.clip);
@@ -2276,7 +2276,24 @@ pub fn post_3d() {
                     if super::lights::enabled() {
                         b.lights(v, clip, &merged, rays && !rt_lights.is_empty());
                     }
+                    if super::heat::enabled() {
+                        b.heat(v, clip, &heat);
+                    }
+                    if super::bloom::enabled() {
+                        b.bloom(v, clip);
+                    }
                 }
+                // the view's lights for its smoke in the next picture (`flush`)
+                if has_depth && super::lights::enabled() && super::ao::debug_view() == 0 {
+                    g.smoke_lights.retain(|l| l.0 != clip);
+                    // a view's box changes with the window: the oldest go
+                    if g.smoke_lights.len() >= 4 {
+                        g.smoke_lights.remove(0);
+                    }
+                    g.smoke_lights.push((clip, merged.iter().flat_map(|l| [l.0[0], l.0[1], l.0[2], l.1]).collect(), merged.iter().flat_map(|l| l.2).collect()));
+                }
+                heat.clear();
+                g.heat_sources = heat;
                 // last: the picture back into 0..1 (the HUD follows unmapped)
                 if let (Back::Vk(b), true) = (&mut g.back, g.target_hdr) {
                     b.tonemap(v, clip, super::tonemap::curve());

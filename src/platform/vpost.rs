@@ -24,6 +24,12 @@ pub enum Frag {
     RtDepth(bool),
     /// a picture as it is
     Show,
+    /// bloom (`bloom.rs`): the bright part, down the levels, up again
+    BloomPre(bool),
+    BloomDown,
+    BloomUp,
+    /// the heat shimmer (`heat.rs`)
+    Heat(bool),
 }
 
 impl Frag {
@@ -43,6 +49,12 @@ impl Frag {
             Frag::RtDepth(false) => include_bytes!("../../shaders/rt_depth_frag.spv"),
             Frag::RtDepth(true) => include_bytes!("../../shaders/rt_depth_ms_frag.spv"),
             Frag::Show => include_bytes!("../../shaders/show_frag.spv"),
+            Frag::BloomPre(false) => include_bytes!("../../shaders/bloom_pre_frag.spv"),
+            Frag::BloomPre(true) => include_bytes!("../../shaders/bloom_pre_ms_frag.spv"),
+            Frag::BloomDown => include_bytes!("../../shaders/bloom_down_frag.spv"),
+            Frag::BloomUp => include_bytes!("../../shaders/bloom_up_frag.spv"),
+            Frag::Heat(false) => include_bytes!("../../shaders/heat_frag.spv"),
+            Frag::Heat(true) => include_bytes!("../../shaders/heat_ms_frag.spv"),
         }
     }
 }

@@ -30,17 +30,17 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Levels below the half-resolution one.
-const LEVELS: usize = 6;
+pub(super) const LEVELS: usize = 6;
 /// The brightness where the glow begins, and the knee's width around it.
-const THRESHOLD: f32 = 0.72;
-const KNEE: f32 = 0.2;
+pub(super) const THRESHOLD: f32 = 0.72;
+pub(super) const KNEE: f32 = 0.2;
 /// What an additive effect's mask lowers the threshold to.
-const EFFECT_THRESHOLD: f32 = 0.5;
+pub(super) const EFFECT_THRESHOLD: f32 = 0.5;
 /// The glow's strength when added (its whole light, as a share of the bright part's).
-const STRENGTH: f32 = 0.35;
+pub(super) const STRENGTH: f32 = 0.35;
 /// Each larger level counts this much more going up: the glow reaches farther around a
 /// bright thing instead of staying on it.
-const SPREAD: f32 = 1.45;
+pub(super) const SPREAD: f32 = 1.45;
 
 const PRE_FS: &str = r#"
 uniform sampler2D picture;
@@ -117,7 +117,7 @@ void main() {
 "#;
 
 /// The glow alone (`FCOP_GBUFFER=bloom`): the picture replaced.
-fn showing() -> bool {
+pub(super) fn showing() -> bool {
     super::debug::choice(super::debug::V::GBuffer) == "bloom"
 }
 

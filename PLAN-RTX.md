@@ -18,8 +18,8 @@ semaphores and `Vk::...` is the history of how the parts were found (the file is
 2026-12-31). GL (`glide.rs`'s `GlBack`) stays as the second renderer (Android's GLES, macOS)
 and has no rays: `Shadows` 3 there is the shadow map, and choosing it makes the Vulkan
 renderer draw from the next start (`vkr::wanted`). main was merged in on 2026-12-30 (Android,
-macOS, the launcher). Open in the Vulkan renderer: lit smoke, heat, bloom, motion vectors, the
-scene overlay, DLSS (`streamline.rs` is kept, not called), HD textures untested; then the
+macOS, the launcher). Open in the Vulkan renderer: motion vectors, the scene overlay's lines,
+DLSS (`streamline.rs` is kept, not called), HD textures untested; then the
 other platforms' builds of this branch (ash is in the shared crate) are to be checked.
 
 ### Until 2026-11-23 (branch `feat/vulkan`)
@@ -402,8 +402,14 @@ Order:
       without the rays' parts (`ao::Sun::Traced`, `lrays`), `raytrace.rs` only for pictures in
       flight (no `device_wait_idle`); its debug picture (`FCOP_GBUFFER=rt`) by `Gpu::rt_debug`
       (`Rt::record` into the rays' image, `shaders/show.frag`). `Shadows` 3 makes
-      `vkr::wanted`. DLSS is not called until it is ported (`vkr::dlss_ready` false).
-      Open: lit smoke, heat, bloom, motion vectors, scene overlay, DLSS.
+            `vkr::wanted`. DLSS is not called until it is ported (`vkr::dlss_ready` false).
+      Bloom, the heat shimmer and lit smoke (2026-12-31): `Gpu::bloom` (the bright part at
+      half resolution, 6 levels down and up, `shaders/bloom_*.frag`; against GL 0.12 of 255,
+      the glow alone 0.14), `Gpu::heat` (`shaders/heat.frag`; the sources in a texture, in GL's
+      pixels from the bottom left) and the smoke's lights in `shaders/glide.frag` (a texture at
+      binding 3 of the batches' set, sent when the view's lights changed). Heat and smoke
+      checked by eye only (a rocket's trail: pictures of two runs are not the same moment).
+      Open: motion vectors, the scene overlay's lines, DLSS.
 
 - [ ] 4. Vulkan the default; GL, glutin, glow and the interop removed; the Linux splash
       drawn without GL. Linux tested in the CachyOS VM (does VMware's driver have Vulkan 1.3?).

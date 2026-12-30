@@ -34,7 +34,7 @@ pub fn set_enabled(on: bool) {
 /// The most sources a picture.
 const MAX: usize = 32;
 /// The largest offset, as a share of the target's height.
-const AMPLITUDE: f32 = 1.0 / 130.0;
+pub(super) const AMPLITUDE: f32 = 1.0 / 130.0;
 
 /// A source: centre (target pixels from the bottom left), z, radius in pixels, fire or not.
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +68,7 @@ pub fn source(corners: &[(f32, f32)], z: &[f32], fire: bool, focal: f32) -> Opti
 }
 
 /// Sources nearly at the same place as one (the larger), the largest `MAX`.
-fn merge(sources: &[Source]) -> Vec<Source> {
+pub(super) fn merge(sources: &[Source]) -> Vec<Source> {
     let mut v = sources.to_vec();
     v.sort_by(|a, b| b.radius.total_cmp(&a.radius));
     let mut out: Vec<Source> = Vec::new();

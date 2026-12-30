@@ -15,7 +15,7 @@ layout(push_constant) uniform P {
     float zbias;        // pulled nearer by this share
     int zonly;
     int show_effects;
-    int pad;
+    int smoke_count;
 } pc;
 invariant gl_Position;
 layout(location = 0) in vec2 pos;

@@ -29,6 +29,9 @@ pub enum Sun {
     Traced([f32; 3], bool),
 }
 
+/// Bytes of a batch's push constants (`shaders/glide.*`).
+const PUSH: u32 = 96;
+
 /// The vertex ring of a picture in flight.
 const RING: u64 = 16 << 20;
 
@@ -100,6 +103,15 @@ pub struct Gpu {
     rays: Option<Img>,
     /// the picture whose views were traced last, and how many of them
     rays_at: (u64, usize),
+    /// bloom's levels (`bloom`), the half-resolution one first
+    bloom: Vec<Img>,
+    /// the heat shimmer's sources (`heat`), and its clock
+    heat_tex: Option<Img>,
+    heat_start: std::time::Instant,
+    /// lit smoke: the lights the batches' fragment shader reads (places and reach, colours), and
+    /// what is in it
+    smoke_tex: Img,
+    smoke_now: Vec<f32>,
 }
 
 /// GL's blend factor as Vulkan's.
@@ -135,7 +147,7 @@ impl Gpu {
         super::shadows::set_rays_ready(v.ray_query);
         unsafe {
             let d = &v.device;
-            let bindings: Vec<_> = (0..3)
+            let bindings: Vec<_> = (0..4)
                 .map(|b| {
                     vk::DescriptorSetLayoutBinding::default()
                         .binding(b)
@@ -147,7 +159,7 @@ impl Gpu {
             let set_layout = d
                 .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR).bindings(&bindings), None)
                 .map_err(err("descriptor set layout"))?;
-            let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT).size(80)];
+            let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT).size(PUSH)];
             let sets = [set_layout];
             let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sets).push_constant_ranges(&ranges), None).map_err(err("pipeline layout"))?;
             let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
@@ -219,6 +231,11 @@ impl Gpu {
                 rt: None,
                 rays: None,
                 rays_at: (u64::MAX, 0),
+                bloom: Vec::new(),
+                heat_tex: None,
+                heat_start: std::time::Instant::now(),
+                smoke_tex: v.image(32, 2, vk::Format::R32G32B32A32_SFLOAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, 1, 1, vk::SampleCountFlags::TYPE_1, false)?,
+                smoke_now: Vec::new(),
             })
         }
     }
@@ -715,6 +732,121 @@ impl Gpu {
         }
     }
 
+    /// The heat shimmer over the view's box (GL's, from below), as `heat::Heat::run`: pixels
+    /// near a source (`sources` as GL has them, pixels from the bottom left) read the view's
+    /// copied picture a few pixels off.
+    pub fn heat(&mut self, v: &mut Vkr, clip: [i32; 4], sources: &[super::heat::Source]) {
+        use super::vpost::{Blend, Frag, words};
+        if sources.is_empty() || super::ao::debug_view() != 0 {
+            return;
+        }
+        let Gpu { target, post, heat_tex, heat_start, .. } = self;
+        let Some(t) = target else { return };
+        let Some((g, _)) = &t.gbuf else { return };
+        let Some(r) = rect(clip, (t.w, t.h)) else { return };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        let merged = super::heat::merge(sources);
+        let mut texels = vec![0f32; 32 * 2 * 4];
+        for (i, s) in merged.iter().take(32).enumerate() {
+            texels[4 * i..4 * i + 4].copy_from_slice(&[s.at[0], s.at[1], s.z, s.radius]);
+            texels[128 + 4 * i] = s.fire as u8 as f32;
+        }
+        let bytes: Vec<u8> = texels.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut run = |v: &mut Vkr| -> Result<(), String> {
+            if heat_tex.is_none() {
+                let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                *heat_tex = Some(v.image(32, 2, vk::Format::R32G32B32A32_SFLOAT, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?);
+            }
+            let tex = heat_tex.as_ref().unwrap();
+            v.upload(tex, 0, (0, 0, 32, 2), &bytes)?;
+            v.transition(tex, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let copy = post.copy(v, drawn, r)?;
+            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let p = post.pipeline(v, Frag::Heat(t.samples > 1), drawn.format, t.samples, Blend::None)?;
+            let focal = 4096.0 * t.h as f32 / 1920.0;
+            let time = heat_start.elapsed().as_secs_f32() % 1000.0;
+            let push = words(&[t.w, t.h, focal.to_bits(), merged.len().min(32) as u32, time.to_bits(), (t.h as f32 * super::heat::AMPLITUDE).to_bits()]);
+            post.draw(v, p, drawn, r, &[(0, g.view, v.nearest), (1, copy, v.linear), (5, tex.view, v.nearest)], &push);
+            Ok(())
+        };
+        if let Err(e) = run(v) {
+            super::log!("error: vulkan: heat shimmer: {e}");
+        }
+    }
+
+    /// Bloom over the view's box (GL's, from below), as `bloom::Bloom::run`: the bright part
+    /// of the view's picture at half resolution, down a chain of levels and up again, added.
+    pub fn bloom(&mut self, v: &mut Vkr, clip: [i32; 4]) {
+        use super::bloom::{EFFECT_THRESHOLD, KNEE, LEVELS, SPREAD, STRENGTH, THRESHOLD};
+        use super::vpost::{Blend, Frag, words};
+        const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+        if super::ao::debug_view() != 0 {
+            return;
+        }
+        let Gpu { target, post, bloom, .. } = self;
+        let Some(t) = target else { return };
+        let Some((g, _)) = &t.gbuf else { return };
+        let Some(r) = rect(clip, (t.w, t.h)) else { return };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        let all = |i: &Img| vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: i.w, height: i.h } };
+        let mut run = |v: &mut Vkr| -> Result<(), String> {
+            let half = ((t.w / 2).max(1), (t.h / 2).max(1));
+            if bloom.first().is_none_or(|l| (l.w, l.h) != half) {
+                for i in bloom.drain(..) {
+                    v.trash(Trash::Img(i));
+                }
+                let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                let (mut w, mut h) = (t.w, t.h);
+                for _ in 0..=LEVELS {
+                    (w, h) = ((w / 2).max(1), (h / 2).max(1));
+                    bloom.push(v.image(w, h, FORMAT, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?);
+                }
+            }
+            let copy = post.copy(v, drawn, r)?;
+            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            // the bright part at half resolution, only inside the view
+            let l0 = &bloom[0];
+            clear_colour(v, l0, [0.0; 4]);
+            let inside = vk::Rect2D {
+                offset: vk::Offset2D { x: r.offset.x / 2, y: r.offset.y / 2 },
+                extent: vk::Extent2D { width: (r.extent.width / 2).min(l0.w), height: (r.extent.height / 2).min(l0.h) },
+            };
+            let p = post.pipeline(v, Frag::BloomPre(t.samples > 1), FORMAT, 1, Blend::None)?;
+            let focal = 4096.0 * t.h as f32 / 1920.0;
+            let push = words(&[t.w, t.h, focal.to_bits(), THRESHOLD.to_bits(), KNEE.to_bits(), EFFECT_THRESHOLD.to_bits()]);
+            post.draw(v, p, l0, inside, &[(0, g.view, v.nearest), (1, copy, v.nearest)], &push);
+            // down the chain
+            let p = post.pipeline(v, Frag::BloomDown, FORMAT, 1, Blend::None)?;
+            for i in 1..bloom.len() {
+                v.end_rendering();
+                v.transition(&bloom[i - 1], vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                post.draw(v, p, &bloom[i], all(&bloom[i]), &[(1, bloom[i - 1].view, v.linear)], &[]);
+            }
+            // back up, each level adding the one below
+            let p = post.pipeline(v, Frag::BloomUp, FORMAT, 1, Blend::Add)?;
+            for i in (0..bloom.len() - 1).rev() {
+                v.end_rendering();
+                v.transition(&bloom[i + 1], vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                let push = words(&[(bloom[i].w as f32).to_bits(), (bloom[i].h as f32).to_bits(), SPREAD.to_bits()]);
+                post.draw(v, p, &bloom[i], all(&bloom[i]), &[(1, bloom[i + 1].view, v.linear)], &push);
+            }
+            // onto the picture, inside the view (FCOP_GBUFFER=bloom: instead of it)
+            v.end_rendering();
+            v.transition(&bloom[0], vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let showing = super::bloom::showing();
+            let p = post.pipeline(v, Frag::BloomUp, drawn.format, t.samples, if showing { Blend::None } else { Blend::Add })?;
+            // the levels' sum (weights SPREAD^k) brought back to one, times the strength
+            let sum: f32 = (0..=LEVELS).map(|k| SPREAD.powi(k as i32)).sum();
+            let k = (LEVELS + 1) as f32 / sum;
+            let push = words(&[(t.w as f32).to_bits(), (t.h as f32).to_bits(), (if showing { k } else { STRENGTH * k }).to_bits()]);
+            post.draw(v, p, drawn, r, &[(1, bloom[0].view, v.linear)], &push);
+            Ok(())
+        };
+        if let Err(e) = run(v) {
+            super::log!("error: vulkan: bloom: {e}");
+        }
+    }
+
     /// The view's box (GL's, from below) after its 3D picture: tone mapped (the HUD follows unmapped).
     pub fn tonemap(&mut self, v: &mut Vkr, clip: [i32; 4], curve: super::tonemap::Curve) {
         let Some(t) = &self.target else { return };
@@ -865,6 +997,26 @@ impl Gpu {
                 Err(e) => super::log!("error: vulkan: {e}"),
             }
         }
+        // lit smoke: the view's last lights where the fragment shader reads them (places with
+        // y down, as view space is here), sent when they changed
+        let mut smoke = (0u32, 0f32);
+        if let Some((pos, col, focal)) = d.smoke {
+            let n = (pos.len() / 4).min(col.len() / 3).min(32);
+            let mut texels = vec![0f32; 32 * 2 * 4];
+            for i in 0..n {
+                texels[4 * i..4 * i + 4].copy_from_slice(&[pos[4 * i], -pos[4 * i + 1], pos[4 * i + 2], pos[4 * i + 3]]);
+                texels[128 + 4 * i..128 + 4 * i + 3].copy_from_slice(&col[3 * i..3 * i + 3]);
+            }
+            if texels != self.smoke_now {
+                let bytes: Vec<u8> = texels.iter().flat_map(|x| x.to_le_bytes()).collect();
+                match v.upload(&self.smoke_tex, 0, (0, 0, 32, 2), &bytes) {
+                    Ok(()) => self.smoke_now = texels,
+                    Err(e) => super::log!("error: vulkan: lit smoke: {e}"),
+                }
+            }
+            smoke = (n as u32, focal);
+        }
+        v.transition(&self.smoke_tex, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         let Some((ring, at)) = self.ring_put(v, batch) else { return };
         let key = |depth| Key {
             blend: if depth == 2 { None } else { d.blend },
@@ -886,7 +1038,7 @@ impl Gpu {
         let cmd = v.cmd();
         let dev = &v.device;
         let [vx, vy, vw, vh] = d.viewport;
-        let mut pc = [0u32; 20];
+        let mut pc = [0u32; PUSH as usize / 4];
         let f = |x: f32| x.to_bits();
         pc[0] = f(d.space[0]);
         pc[1] = f(d.space[1]);
@@ -906,8 +1058,13 @@ impl Gpu {
         pc[16] = f(if d.zk != 0 && !d.zwrite { super::zbuffer::TEST_BIAS } else { 0.0 });
         pc[17] = 0;
         pc[18] = d.show_effects as u32;
-        let push = |pc: &[u32; 20]| unsafe {
-            let b = std::slice::from_raw_parts(pc.as_ptr() as *const u8, 80);
+        pc[19] = smoke.0;
+        pc[20] = f(d.target.0 as f32);
+        pc[21] = f(d.target.1 as f32);
+        pc[22] = f(smoke.1);
+        pc[23] = f(super::lights::SMOKE_STRENGTH);
+        let push = |pc: &[u32; PUSH as usize / 4]| unsafe {
+            let b = std::slice::from_raw_parts(pc.as_ptr() as *const u8, PUSH as usize);
             dev.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, b);
         };
         let count = (batch.len() / VERTEX) as u32;
@@ -916,11 +1073,13 @@ impl Gpu {
             dev.cmd_set_scissor(cmd, 0, &[rect]);
             let info = |view| [vk::DescriptorImageInfo::default().sampler(self.sampler).image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let (i0, i1, i2) = (info(self.array.view), info(self.alpha.view), info(self.hd.view));
+            let i3 = [vk::DescriptorImageInfo::default().sampler(v.nearest).image_view(self.smoke_tex.view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
             let ty = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
             let writes = [
                 vk::WriteDescriptorSet::default().dst_binding(0).descriptor_type(ty).image_info(&i0),
                 vk::WriteDescriptorSet::default().dst_binding(1).descriptor_type(ty).image_info(&i1),
                 vk::WriteDescriptorSet::default().dst_binding(2).descriptor_type(ty).image_info(&i2),
+                vk::WriteDescriptorSet::default().dst_binding(3).descriptor_type(ty).image_info(&i3),
             ];
             v.push_fn.cmd_push_descriptor_set(cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &writes);
             dev.cmd_bind_vertex_buffers(cmd, 0, &[ring], &[at]);
@@ -966,7 +1125,7 @@ impl Gpu {
                 v.trash(Trash::Img(i));
             }
         }
-        if let Some(i) = self.light_tex.take() {
+        for i in self.light_tex.take().into_iter().chain(self.heat_tex.take()).chain(self.rays.take()).chain(self.bloom.drain(..)) {
             v.trash(Trash::Img(i));
         }
         if let Some(t) = self.target.take() {

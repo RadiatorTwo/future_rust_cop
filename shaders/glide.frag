@@ -1,6 +1,6 @@
 #version 450
 // Glide's colour and alpha combine units, chroma key and texture filtering (`vglide.rs`), as
-// glide.rs's FS for OpenGL (lit smoke not yet: PLAN-RTX.md step 6).
+// glide.rs's FS for OpenGL.
 // glslc -O shaders/glide.frag -o shaders/glide_frag.spv
 layout(push_constant) uniform P {
     vec2 space;
@@ -16,11 +16,17 @@ layout(push_constant) uniform P {
     float zbias;
     int zonly;          // the depth buffer's own pass: 1 everything, 2 where alpha >= 0.75
     int show_effects;   // FCOP_GBUFFER=effects: each kind in a colour of its own
-    int pad;
+    int smoke_count;    // lit smoke: the lights in `smoke` (0: none)
+    vec2 target;        // the target in pixels
+    float smoke_focal;  // pixels per unit at z = 1
+    float smoke_k;      // the smoke times 1 + this much of the light
 } pc;
 layout(set = 0, binding = 0) uniform sampler2DArray tex;     // rgb * coverage, coverage
 layout(set = 0, binding = 1) uniform sampler2DArray tex_a;   // alpha * coverage, alpha * (1 - coverage)
 layout(set = 0, binding = 2) uniform sampler2DArray tex_hd;  // replacements: rgb * coverage, coverage, larger
+// lit smoke (`lights.rs`): the dynamic lights of this view's last picture; row 0 place (view
+// space, y down) and reach, row 1 colour
+layout(set = 0, binding = 3) uniform sampler2D smoke;
 layout(location = 0) in vec4 vcol;
 layout(location = 1) noperspective in float vinvz;
 layout(location = 2) noperspective in vec2 st_affine;
@@ -176,6 +182,27 @@ void main() {
         color = vec4(0.0);
         gbuf = vec4(0.0);
         return;
+    }
+    // lit smoke: by distance (no normal), and from behind through it (forward scattering)
+    if (pc.smoke_count > 0 && veffect == 1u && vinvz > 0.0) {
+        float z = 1.0 / vinvz;
+        vec3 p = vec3((gl_FragCoord.xy - 0.5 * pc.target) * z / pc.smoke_focal, z);
+        vec3 sum = vec3(0.0);
+        for (int i = 0; i < pc.smoke_count; i++) {
+            vec4 lp = texelFetch(smoke, ivec2(i, 0), 0);
+            vec3 l = lp.xyz - p;
+            float r = lp.w;
+            float d = length(l);
+            float w = d < r ? (1.0 - d / r) * (1.0 - d / r) : 0.0;
+            // from behind: fading in from the smoke's own depth (a hard start at l.z = 0 drew a
+            // line across smoke whose depth changes over the picture: rocket trails)
+            if (l.z > 0.0 && l.z < 2.0 * r) {
+                float s = max(1.0 - length(l.xy) / (1.5 * r), 0.0);
+                w += 0.5 * s * s * smoothstep(0.0, 0.5 * r, l.z) * (1.0 - l.z / (2.0 * r));
+            }
+            sum += texelFetch(smoke, ivec2(i, 1), 0).rgb * w;
+        }
+        c = min(c * (1.0 + pc.smoke_k * sum), vec3(1.0));
     }
     color = vec4(c, a);
     if (pc.show_effects != 0) {

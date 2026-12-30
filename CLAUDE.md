@@ -697,8 +697,11 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   nothing waited for: ~1300 fps against ~910 through the GL interop there was; buffers the CPU writes
   and the descriptor set per picture in flight and view, `raytrace::SUN_SLOTS`, what is
   replaced freed two pictures later, `Rt::picture` / `retire`; `scene::collect_view` keeps the
-  view's scene; `Sun::Traced` in `ao_apply.frag`, `lrays` in `lights.frag`). Not yet: lit
-  smoke, heat, bloom, motion vectors, DLSS (PLAN-RTX.md step 6). An image a pass binds but does
+  view's scene; `Sun::Traced` in `ao_apply.frag`, `lrays` in `lights.frag`). Also the heat shimmer (`Gpu::heat`, `shaders/heat.frag`: its sources in a 32x2
+  texture, counted from the bottom left as GL's), bloom (`Gpu::bloom`, `shaders/bloom_*.frag`,
+  7 RGBA16F levels) and lit smoke (`shaders/glide.frag`: the view's last lights in a 32x2
+  texture at binding 3, sent when they change; push constants 96 bytes). Not yet: motion
+  vectors, DLSS, the scene overlay's lines (PLAN-RTX.md step 6). An image a pass binds but does
   not use must still be in the layout the binding names (validation): a stand-in that is there.
 - `wide.rs`: widescreen (Hor+). k = (4/3) / aspect scales camera-space x before the
   projections (0x453740 terrain vertex, 0x457340 object points, 0x457140 sprites) and the
