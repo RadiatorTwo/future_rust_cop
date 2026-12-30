@@ -19,14 +19,22 @@ const BLIT_VERT: &[u8] = include_bytes!("../../shaders/blit_vert.spv");
 const BLIT_FRAG: &[u8] = include_bytes!("../../shaders/blit_frag.spv");
 
 /// The Vulkan renderer instead of OpenGL: "Vulkan" in Preferences' Renderer list (REG_DWORD
-/// `Vulkan`, from the next start), `FCOP_RENDERER=vulkan` / `=gl` overrides. Decided once.
+/// `Vulkan`, from the next start), or ray traced shadows chosen (`Shadows` 3: the rays are this
+/// renderer's); `FCOP_RENDERER=vulkan` / `=gl` overrides. Decided once.
 pub fn wanted() -> bool {
     static W: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *W.get_or_init(|| match std::env::var("FCOP_RENDERER") {
         Ok(v) if v.eq_ignore_ascii_case("vulkan") => true,
         Ok(v) if v.eq_ignore_ascii_case("gl") => false,
-        _ => chosen(),
+        _ => chosen() || super::shadows::mode() == super::shadows::Mode::Rays,
     })
+}
+
+/// DLSS runs: jitter and motion vectors are made for it. Not in this renderer yet (PLAN-RTX.md
+/// step 6): it ran on pictures OpenGL drew, through an interop that is gone; `streamline.rs`
+/// and `sdk.rs` are kept for it.
+pub fn dlss_ready() -> bool {
+    false
 }
 
 /// The player's choice (REG_DWORD `Vulkan`, default off).

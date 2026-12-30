@@ -25,8 +25,7 @@ layout(push_constant) uniform View {
     // camera space to world space (columns), the camera's place (model units)
     mat4 axes;
     vec4 origin;
-    // x focal length in pixels, y widescreen's x scale, z not 0: the image's first row is the
-    // picture's top (the Vulkan renderer's own images; GL's first row is the bottom)
+    // x focal length in pixels, y widescreen's x scale
     vec4 lens;
     // toward the sun in camera space (unscaled x)
     vec4 sun;
@@ -60,10 +59,10 @@ bool blocked(vec3 o, vec3 d, float far) {
     return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-// pixel q at depth z on the camera's plane there, y up
+// pixel q at depth z on the camera's plane there, y up (the image's first row is the top)
 vec2 S(ivec2 q, float z) {
     vec2 s = (vec2(q) + 0.5 - vec2(imageSize(gbuf)) * 0.5) * z / v.lens.x;
-    return v.lens.z != 0.0 ? vec2(s.x, -s.y) : s;
+    return vec2(s.x, -s.y);
 }
 // camera space (unscaled x) of pixel q at depth z
 vec3 C(ivec2 q, float z) {

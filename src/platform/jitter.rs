@@ -22,7 +22,7 @@ static INDEX: AtomicU32 = AtomicU32::new(0);
 
 /// On with `FCOP_JITTER=1` and whenever DLSS runs.
 pub fn enabled() -> bool {
-    super::debug::flag(super::debug::V::Jitter) || super::vk::dlss_ready()
+    super::debug::flag(super::debug::V::Jitter) || super::vkr::dlss_ready()
 }
 
 /// The number of the picture being drawn (DLSS's frame index).

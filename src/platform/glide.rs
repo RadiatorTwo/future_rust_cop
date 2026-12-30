@@ -2223,11 +2223,7 @@ pub fn post_3d() {
     GLIDE.with(|g| {
         let mut g = g.borrow_mut();
         let Some(g) = g.as_mut() else { return };
-        if super::window::with_gl(|w| {
-            let (gl, vk) = w.parts();
-            post_3d_with(g, gl, vk)
-        })
-        .is_none()
+        if super::window::with_gl(|w| post_3d_with(g, &w.gl)).is_none()
         {
             // the Vulkan renderer: the passes ported so far (PLAN-RTX.md step 6)
             super::window::with_vkr(|v| {
@@ -2244,6 +2240,12 @@ pub fn post_3d() {
                 let clip = g.scissor_box(g.state.clip);
                 let has_depth = g.has_depth();
                 let (target, space) = (g.target, (g.space.0 as f32, g.space.1 as f32));
+                // FCOP_GBUFFER=rt: what the rays meet, instead of the picture
+                if let (Back::Vk(b), true) = (&mut g.back, super::scene::rt_on()) {
+                    if let Some(frame) = super::scene::take_frame() {
+                        b.rt_debug(v, &frame, clip);
+                    }
+                }
                 if let (Back::Vk(b), true) = (&mut g.back, has_depth) {
                     // the sun's shadow: screen-space, the shadow map of this view's casters, or
                     // rays against the view's scene (the strongest lights' rays go with the sun's)
@@ -2286,7 +2288,7 @@ pub fn post_3d() {
     });
 }
 
-fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk::Vk>) {
+fn post_3d_with(g: &mut Glide, gl: &glow::Context) {
     {
         g.flush(&mut Ctx::Gl(gl));
         let clip = g.scissor_box(g.state.clip);
@@ -2322,20 +2324,12 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
         };
         g.casters = casters;
         g.casters.clear();
-        // ray traced: the view's scene (`scene::overlay` above made it) against our depth
-        // (with the dynamic lights' shadows: the strongest lights' rays go with the sun's)
         let merged = super::lights::merged(&lights, target);
-        let casters = super::lights::casters(&merged);
-        let rays = match (super::shadows::mode(), vk.as_deref_mut()) {
-            (super::shadows::Mode::Rays, Some(vk)) => super::scene::take_frame().and_then(|frame| vk.sun_rays(gl, tex, ms, target, &frame, dir, &casters, super::ao::traced())),
-            _ => None,
-        };
-        let sun = match (super::shadows::mode(), &map, rays) {
-            (super::shadows::Mode::ScreenSpace, _, _) => super::ao::Sun::Ray(dir),
-            (super::shadows::Mode::Map, Some(v), _) => super::ao::Sun::Map(v),
-            (super::shadows::Mode::Rays, _, Some(t)) => super::ao::Sun::Traced(t, dir, super::ao::traced()),
-            // ray traced chosen, no rays yet (GL presents until the next start): the map
-            (super::shadows::Mode::Rays, Some(v), None) => super::ao::Sun::Map(v),
+        let sun = match (super::shadows::mode(), &map) {
+            (super::shadows::Mode::ScreenSpace, _) => super::ao::Sun::Ray(dir),
+            // (ray traced chosen: the rays are the Vulkan renderer's, from the next start; the
+            // map here)
+            (super::shadows::Mode::Map | super::shadows::Mode::Rays, Some(v)) => super::ao::Sun::Map(v),
             _ => super::ao::Sun::None,
         };
         // FCOP_GBUFFER=shadows: the sun's shadow alone
@@ -2350,7 +2344,7 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             false => None,
         };
         if let Some(l) = lighting {
-            let (pos, col) = l.run(gl, tex, ms, target, colour, clip, &merged, rays.filter(|_| !casters.is_empty()));
+            let (pos, col) = l.run(gl, tex, ms, target, colour, clip, &merged);
             g.smoke_lights.retain(|l| l.0 != clip);
             // a view's box changes with the window: the oldest go
             if g.smoke_lights.len() >= 4 {
@@ -2362,27 +2356,6 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             if let Some(p) = effect(&mut b.heat, &mut b.refused, REFUSED_HEAT, "heat shimmer", || super::heat::Heat::new(gl)) {
                 p.run(gl, tex, ms, target, colour, clip, &heat);
             }
-        }
-        // DLSS (PLAN-RTX.md step 4): the lit picture, its depth and motion vectors; bloom and tone
-        // mapping work on its output
-        let mut mvec = None;
-        if let (Some(vk), Some(cam)) = (vk.as_deref_mut().filter(|_| super::vk::dlss_ready()), next.camera) {
-            let m = b.motion.get_or_insert_with(|| super::motion::Motion::new(gl)).run(gl, tex, ms, target, colour, clip, next.index, cam);
-            mvec = Some(m);
-            let rect = clip.map(|v| v.max(0) as u32);
-            let frame = super::streamline::Frame {
-                index: super::jitter::picture(),
-                view: next.index as u32,
-                rect,
-                out: rect,
-                mode: super::streamline::Mode::Dlaa,
-                jitter: super::jitter::now(),
-                focal: 4096.0 * target.1 as f32 / 1920.0,
-                near: super::vk::DLSS_NEAR,
-                hdr: g.target_hdr,
-                reset: false,
-            };
-            vk.dlss(gl, colour, tex, ms, m, target, clip, &frame);
         }
         if super::bloom::enabled() {
             if let Some(p) = effect(&mut b.bloom, &mut b.refused, REFUSED_BLOOM, "bloom", || super::bloom::Bloom::new(gl)) {
@@ -2396,7 +2369,7 @@ fn post_3d_with(g: &mut Glide, gl: &glow::Context, mut vk: Option<&mut super::vk
             }
         }
         // the motion vectors (PLAN-RTX.md step 3): the camera's, from the depth (after the rest: FCOP_GBUFFER=motion shows them over the picture)
-        if let Some(cam) = next.camera.filter(|_| super::motion::wanted() && mvec.is_none()) {
+        if let Some(cam) = next.camera.filter(|_| super::motion::wanted()) {
             b.motion.get_or_insert_with(|| super::motion::Motion::new(gl)).run(gl, tex, ms, target, colour, clip, next.index, cam);
         }
     }

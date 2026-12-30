@@ -52,8 +52,8 @@ pub enum Mode {
     /// the shadow map (`ShadowMap`)
     Map = 2,
     /// a ray per pixel toward the sun against our scene (`raytrace.rs`, PLAN-RTX.md step 5;
-    /// Vulkan presents then (`vk::wanted`, from the next start); without a device with ray
-    /// queries the shadow map)
+    /// the Vulkan renderer's (`vkr::wanted`: it draws from the next start); without a device
+    /// with ray queries the shadow map)
     Rays = 3,
 }
 
@@ -131,7 +131,7 @@ pub fn map() -> bool {
     mode() == Mode::Map || mode() == Mode::Rays && !rays_ready()
 }
 
-/// The sun's rays can be traced (Vulkan presents, its device has ray queries, no error since).
+/// The sun's rays can be traced (the Vulkan renderer draws, its device has ray queries, no error since).
 /// Until then "Ray Traced" draws the shadow map (chosen while GL presents: from the next start).
 static RAYS: AtomicBool = AtomicBool::new(false);
 

@@ -4,20 +4,20 @@
 //! `scene::model_mesh` / `block_mesh`); each picture a TLAS of the view's instances. A compute
 //! shader (`shaders/rt_debug.comp`, ray query) shoots one ray per pixel from the game's camera
 //! and shades what it hits (terrain yellow, models green, faces in varying brightness); the
-//! present shows that picture instead of the game's.
+//! view shows that picture instead of the game's (`vglide::Gpu::rt_debug`).
 //!
 //! The sun's shadow (`shadows::Mode::Rays`, PLAN-RTX.md step 5): `shadow` traces one ray per
 //! pixel of a view toward the sun (`shaders/rt_shadow.comp`) from the place the game's depth
-//! gives, in an RGBA32F image: the Vulkan renderer's own (`vglide::Gpu::sun_rays`, recorded into
-//! the picture's commands: buffers the CPU writes are per picture in flight and view,
-//! `SUN_SLOTS`, and what is replaced is freed when its last picture is done, `picture`) or one
-//! GL shares (`vk::Vk::sun_rays`, waited for); the ambient occlusion's rays too (`ao::traced`).
+//! gives, in an RGBA32F image of the Vulkan renderer (`vglide::Gpu::sun_rays`), recorded into
+//! the picture's commands: buffers the CPU writes are per picture in flight and view
+//! (`SUN_SLOTS`), and what is replaced is freed when its last picture is done (`picture`). The
+//! ambient occlusion's rays too (`ao::traced`).
 
 use super::scene::{Frame, Instance};
 use ash::{khr, vk};
 use std::collections::HashMap;
 
-/// The device extensions ray tracing needs (enabled by `vk.rs` when present).
+/// The device extensions ray tracing needs (enabled by `vkr.rs` when present).
 pub const EXTENSIONS: [&std::ffi::CStr; 3] = [khr::acceleration_structure::NAME, khr::ray_query::NAME, khr::deferred_host_operations::NAME];
 
 const DEBUG_SPV: &[u8] = include_bytes!("../../shaders/rt_debug.spv");
@@ -49,7 +49,7 @@ enum Retired {
     Accel(Accel),
 }
 
-/// The sun's rays recorded at a time that are not done: views of the pictures in flight (two of
+/// The rays recorded at a time that are not done: views of the pictures in flight (two of
 /// each, split screen). Each has its instances, its lights and its descriptor set.
 pub const SUN_SLOTS: usize = 4;
 
@@ -76,9 +76,8 @@ pub struct Rt {
     mat_buf: Option<(Buffer, usize)>,
     /// the mission's texture pages as coverage bits (`scene::Frame::pages`) and which ones
     pages_buf: Option<(Buffer, *const Vec<u32>)>,
-    /// instance buffers, one per picture in flight (the debug picture's two, then the sun's
-    /// slots), and their capacity
-    instances: [Option<(Buffer, usize)>; 2 + SUN_SLOTS],
+    /// each slot's instance buffer and its capacity
+    instances: [Option<(Buffer, usize)>; SUN_SLOTS],
     /// the TLAS, its scratch and its capacity in instances
     tlas: Option<(Accel, Buffer, usize)>,
     /// counts the TLAS made anew (descriptor sets name it)
@@ -89,11 +88,9 @@ pub struct Rt {
     shadow: vk::Pipeline,
     /// the traced AO's blur (`shaders/rt_ao_blur.comp`), after the sun's rays
     ao_blur: vk::Pipeline,
-    /// the debug picture's descriptor set and the sun's slots', and what each was written with
-    /// (TLAS, storage image, pages, materials)
-    sets: [(vk::DescriptorSet, Option<(u64, vk::ImageView, vk::Buffer, vk::Buffer)>); 1 + SUN_SLOTS],
-    /// the picture rays are shot into (storage image), its size
-    image: Option<(vk::Image, vk::DeviceMemory, vk::ImageView, u32, u32)>,
+    /// each slot's descriptor set, and what it was written with (TLAS, storage image, pages,
+    /// materials)
+    sets: [(vk::DescriptorSet, Option<(u64, vk::ImageView, vk::Buffer, vk::Buffer)>); SUN_SLOTS],
     /// `FCOP_RT_TIME=1` (a test): GPU time of the sun's rays, logged every 2 s
     timing: Option<Timing>,
     /// this recording writes timestamps (`FCOP_RT_TIME`, the sun's rays only)
@@ -101,9 +98,8 @@ pub struct Rt {
     /// the dynamic lights whose shadows the sun's shader traces too (`shadow`): a count, then
     /// place and reach of each (`LIGHTS` at most); one per slot, written while no rays read it
     light_bufs: Vec<Buffer>,
-    /// the picture being recorded, when the rays go into pictures in flight (`picture`); None:
-    /// each recording is waited for (GL's)
-    epoch: Option<u64>,
+    /// the picture being recorded (`picture`)
+    epoch: u64,
     /// what was replaced, and the picture whose commands may still use it
     retired: Vec<(u64, Retired)>,
     /// the BLAS the TLAS's instances named at its last build, in order, and the refits since
@@ -159,9 +155,9 @@ impl Rt {
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: SETS },
                 vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_BUFFER, descriptor_count: 3 * SETS },
             ];
-            const SETS: u32 = 1 + SUN_SLOTS as u32;
+            const SETS: u32 = SUN_SLOTS as u32;
             let pool = device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(SETS).pool_sizes(&sizes), None).map_err(err("descriptor pool"))?;
-            let all = [set_layout; 1 + SUN_SLOTS];
+            let all = [set_layout; SUN_SLOTS];
             let sets = device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&all)).map_err(err("descriptor set"))?;
             // (always made: the debug menu turns the times on while running, `timed`)
             let timing = {
@@ -189,11 +185,10 @@ impl Rt {
                 shadow,
                 ao_blur,
                 sets: std::array::from_fn(|i| (sets[i], None)),
-                image: None,
                 timing,
                 timed: false,
                 light_bufs: Vec::new(),
-                epoch: None,
+                epoch: 0,
                 retired: Vec::new(),
                 refs: Vec::new(),
                 refits: 0,
@@ -243,7 +238,7 @@ impl Rt {
     /// Picture `n` is being recorded and those before the one before it are done (the Vulkan
     /// renderer's two in flight): what they were the last to use is freed.
     pub fn picture(&mut self, n: u64) {
-        self.epoch = Some(n);
+        self.epoch = n;
         let mut i = 0;
         while i < self.retired.len() {
             if self.retired[i].0 + 2 <= n {
@@ -257,21 +252,10 @@ impl Rt {
         }
     }
 
-    /// Frees what was replaced: once the picture being recorded is done (its commands, or
-    /// those of the one in flight, may use it), or at once after waiting for the device where
-    /// each recording is waited for.
-    fn retire(&mut self, r: Retired) -> Result<(), String> {
-        match self.epoch {
-            Some(n) => self.retired.push((n, r)),
-            None => {
-                unsafe { self.device.device_wait_idle().map_err(err("wait"))? };
-                match r {
-                    Retired::Buf(b) => self.free(b),
-                    Retired::Accel(a) => self.free_accel(a),
-                }
-            }
-        }
-        Ok(())
+    /// Frees what was replaced once the picture being recorded is done: its commands, or those
+    /// of the one in flight, may use it.
+    fn retire(&mut self, r: Retired) {
+        self.retired.push((self.epoch, r));
     }
 
     /// A host buffer holding `data`.
@@ -375,7 +359,7 @@ impl Rt {
             // a new mission: its geometry is elsewhere
             for (_, a) in std::mem::take(&mut self.blas) {
                 if let Some((a, _)) = a {
-                    self.retire(Retired::Accel(a))?;
+                    self.retire(Retired::Accel(a));
                 }
             }
             self.mats.clear();
@@ -387,7 +371,7 @@ impl Rt {
         // the mission's pages
         if self.pages_buf.as_ref().is_none_or(|p| p.1 != std::sync::Arc::as_ptr(&frame.pages)) {
             if let Some((b, _)) = self.pages_buf.take() {
-                self.retire(Retired::Buf(b))?;
+                self.retire(Retired::Buf(b));
             }
             let b = self.upload(&frame.pages[..], vk::BufferUsageFlags::STORAGE_BUFFER)?;
             self.pages_buf = Some((b, std::sync::Arc::as_ptr(&frame.pages)));
@@ -428,7 +412,7 @@ impl Rt {
         // new materials: behind those the rays in flight read, or all into a larger buffer
         if self.mat_buf.as_ref().is_none_or(|b| b.1 < self.mats.len()) {
             if let Some((b, _)) = self.mat_buf.take() {
-                self.retire(Retired::Buf(b))?;
+                self.retire(Retired::Buf(b));
             }
             let cap = self.mats.len().max(4096).next_power_of_two();
             self.mat_buf = Some((self.buffer((cap * 8) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, true)?, cap));
@@ -443,7 +427,7 @@ impl Rt {
         // the instances into this picture's buffer
         if self.instances[slot].as_ref().is_none_or(|b| b.1 < instances.len()) {
             if let Some((b, _)) = self.instances[slot].take() {
-                self.retire(Retired::Buf(b))?;
+                self.retire(Retired::Buf(b));
             }
             let cap = instances.len().max(256).next_power_of_two();
             let usage = vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
@@ -488,8 +472,8 @@ impl Rt {
             }
             _ => {
                 if let Some((old, scratch, _)) = self.tlas.take() {
-                    self.retire(Retired::Accel(old))?;
-                    self.retire(Retired::Buf(scratch))?;
+                    self.retire(Retired::Accel(old));
+                    self.retire(Retired::Buf(scratch));
                 }
                 let cap = instances.len().max(256).next_power_of_two();
                 let mut tlas = self.build(cmd, top, flags, &[geometry], &[n], &[cap as u32], vec![])?;
@@ -503,12 +487,12 @@ impl Rt {
         Ok(())
     }
 
-    /// Descriptor set `k` (0 the debug picture's, 1 + slot the sun's) for the TLAS and storage
-    /// image `view`, written when either changed (its last use is done).
+    /// Slot `k`'s descriptor set for the TLAS and storage image `view`, written when either
+    /// changed (its last use is done).
     fn set(&mut self, k: usize, view: vk::ImageView) -> vk::DescriptorSet {
         let (set, bound) = self.sets[k];
         let (pages, mats) = (self.pages_buf.as_ref().unwrap().0.buf, self.mat_buf.as_ref().unwrap().0.buf);
-        let lights = self.light_bufs[k.saturating_sub(1)].buf;
+        let lights = self.light_bufs[k].buf;
         let now = (self.tlas_made, view, pages, mats);
         if bound != Some(now) {
             let accels = [self.tlas.as_ref().unwrap().0.accel];
@@ -537,10 +521,9 @@ impl Rt {
     /// pixels within their reach: G gets 2 * a bit per light whose ray is blocked. With `ao` the
     /// AO's rays (`ao::rt_rays`, as long as its radius): B the share open.
     /// Recorded into `cmd` with the buffers of `slot` (< `SUN_SLOTS`; the rays recorded with
-    /// it before are done). `top_down`: the image's first row is the picture's top (Vulkan's
-    /// own; GL's is the bottom).
+    /// it before are done). The image's first row is the picture's top.
     #[allow(clippy::too_many_arguments)]
-    pub fn shadow(&mut self, cmd: vk::CommandBuffer, view: vk::ImageView, w: u32, h: u32, frame: &Frame, sun: [f32; 3], lights: &[[f32; 4]], ao: bool, slot: usize, top_down: bool) -> Result<(), String> {
+    pub fn shadow(&mut self, cmd: vk::CommandBuffer, view: vk::ImageView, w: u32, h: u32, frame: &Frame, sun: [f32; 3], lights: &[[f32; 4]], ao: bool, slot: usize) -> Result<(), String> {
         let n = lights.len().min(LIGHTS);
         let mut data = [0f32; 4 * (1 + LIGHTS)];
         data[0] = n as f32;
@@ -557,13 +540,12 @@ impl Rt {
         if let Some(t) = self.timing.as_mut().filter(|_| self.timed) {
             unsafe { t.begin(&self.device, cmd) };
         }
-        self.scene(cmd, 2 + slot, frame)?;
+        self.scene(cmd, slot, frame)?;
         if let Some(t) = self.timing.as_ref().filter(|_| self.timed) {
             unsafe { self.device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::ALL_COMMANDS, t.pool, 1) };
         }
-        let set = self.set(1 + slot, view);
+        let set = self.set(slot, view);
         let mut push = camera_push(frame, h);
-        push[22] = top_down as u8 as f32;
         push[24..27].copy_from_slice(&[sun[0] / frame.k, sun[1], sun[2]]);
         let (radius, rays) = soft();
         push[28] = radius.to_radians().tan();
@@ -596,19 +578,13 @@ impl Rt {
         Ok(())
     }
 
-    /// The picture of `frame` into an image of w x h, recorded into `cmd` (picture in flight
-    /// `slot`); the image is left in TRANSFER_SRC_OPTIMAL for the present to copy.
-    pub fn record(&mut self, cmd: vk::CommandBuffer, slot: usize, w: u32, h: u32, frame: &Frame) -> Result<vk::Image, String> {
-        let compute = vk::PipelineStageFlags::COMPUTE_SHADER;
+    /// The debug picture of `frame` (`FCOP_GBUFFER=rt`: what the rays meet, seen from the game's
+    /// camera) into `view`, an RGBA32F storage image of w x h in GENERAL layout whose first row
+    /// is the picture's top. Recorded into `cmd` with the buffers of `slot`, as `shadow`.
+    pub fn record(&mut self, cmd: vk::CommandBuffer, view: vk::ImageView, w: u32, h: u32, frame: &Frame, slot: usize) -> Result<(), String> {
         self.timed = false;
         self.scene(cmd, slot, frame)?;
-        if self.image.as_ref().is_none_or(|i| (i.3, i.4) != (w, h)) {
-            self.make_image(w, h)?;
-        }
-        let (image, _, view, _, _) = *self.image.as_ref().unwrap();
-        let set = self.set(0, view);
-        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
-        let to = |old, new, src, dst| [vk::ImageMemoryBarrier::default().image(image).old_layout(old).new_layout(new).src_access_mask(src).dst_access_mask(dst).subresource_range(range)];
+        let set = self.set(slot, view);
         let mut push = camera_push(frame, h);
         // the debug shading's fog: darker with distance
         push[22] = 30000.0;
@@ -621,57 +597,12 @@ impl Rt {
         }
         unsafe {
             let d = &self.device;
-            d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, compute, vk::DependencyFlags::empty(), &[], &[], &to(vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL, vk::AccessFlags::empty(), vk::AccessFlags::SHADER_WRITE));
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.debug);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[set], &[]);
-            let bytes = std::slice::from_raw_parts(push.as_ptr() as *const u8, PUSH as usize);
-            d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, bytes);
+            d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, std::slice::from_raw_parts(push.as_ptr() as *const u8, PUSH as usize));
             d.cmd_dispatch(cmd, w.div_ceil(8), h.div_ceil(8), 1);
-            d.cmd_pipeline_barrier(
-                cmd,
-                compute,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &to(vk::ImageLayout::GENERAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::TRANSFER_READ),
-            );
         }
-        Ok(image)
-    }
-
-    fn make_image(&mut self, w: u32, h: u32) -> Result<(), String> {
-        unsafe {
-            let d = &self.device;
-            if let Some((image, mem, view, _, _)) = self.image.take() {
-                d.device_wait_idle().map_err(err("wait"))?;
-                d.destroy_image_view(view, None);
-                d.destroy_image(image, None);
-                d.free_memory(mem, None);
-            }
-            let info = vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_UNORM)
-                .extent(vk::Extent3D { width: w, height: h, depth: 1 })
-                .mip_levels(1)
-                .array_layers(1)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC);
-            let image = d.create_image(&info, None).map_err(err("ray picture"))?;
-            let req = d.get_image_memory_requirements(image);
-            let kind = (0..self.memory.memory_type_count)
-                .find(|&i| req.memory_type_bits & (1 << i) != 0 && self.memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
-                .ok_or("no memory for the ray picture")?;
-            let mem = d.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(kind), None).map_err(err("ray picture memory"))?;
-            d.bind_image_memory(image, mem, 0).map_err(err("bind ray picture"))?;
-            let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
-            let view = d
-                .create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(vk::Format::R8G8B8A8_UNORM).subresource_range(range), None)
-                .map_err(err("ray picture view"))?;
-            self.image = Some((image, mem, view, w, h));
-            Ok(())
-        }
+        Ok(())
     }
 }
 

@@ -9,7 +9,21 @@ integration. Our job is a clean standard integration that they can find.
 Hardware here: RTX 4090 (Ada). It supports DLSS Super Resolution, DLAA, Frame Generation
 (2x), Ray Reconstruction and Reflex. It has no Multi Frame Generation, which needs RTX 50.
 
-## Where we stand (2026-11-21, branch `feat/vulkan`, not pushed)
+## Where we stand (2026-12-31, branch `feat/rt-shadows`)
+
+The Vulkan renderer (`vkr.rs`, `vglide.rs`, `vpost.rs`; step 6) draws the game without OpenGL
+and traces the rays in its own pictures. The interop of steps 1...5 (`vk.rs`: GL drew, Vulkan
+presented and traced, `FCOP_VULKAN=1`) is removed: what is written below about shared images,
+semaphores and `Vk::...` is the history of how the parts were found (the file is in git up to
+2026-12-31). GL (`glide.rs`'s `GlBack`) stays as the second renderer (Android's GLES, macOS)
+and has no rays: `Shadows` 3 there is the shadow map, and choosing it makes the Vulkan
+renderer draw from the next start (`vkr::wanted`). main was merged in on 2026-12-30 (Android,
+macOS, the launcher). Open in the Vulkan renderer: lit smoke, heat, bloom, motion vectors, the
+scene overlay, DLSS (`streamline.rs` is kept, not called), HD textures untested; then the
+other platforms' builds of this branch (ash is in the shared crate) are to be checked.
+
+### Until 2026-11-23 (branch `feat/vulkan`)
+
 
 Step 1 done (Vulkan presents, GL draws into shared images). Step 2: the scene in world space
 (models, animated parts, terrain, the whole level) and the first BLAS/TLAS with a ray query
@@ -384,7 +398,13 @@ Order:
       end); validation clean, also without MSAA. First mission's start, 1280x960, unlimited:
       rays ~1300 fps (GL with the interop ~910), with AO and lights ~1150 (~765). Not tested:
       split screen, a second mission in one run.
+            The interop is gone (2026-12-31): `vk.rs` deleted, `gl.rs` as on main, GL's passes
+      without the rays' parts (`ao::Sun::Traced`, `lrays`), `raytrace.rs` only for pictures in
+      flight (no `device_wait_idle`); its debug picture (`FCOP_GBUFFER=rt`) by `Gpu::rt_debug`
+      (`Rt::record` into the rays' image, `shaders/show.frag`). `Shadows` 3 makes
+      `vkr::wanted`. DLSS is not called until it is ported (`vkr::dlss_ready` false).
       Open: lit smoke, heat, bloom, motion vectors, scene overlay, DLSS.
+
 - [ ] 4. Vulkan the default; GL, glutin, glow and the interop removed; the Linux splash
       drawn without GL. Linux tested in the CachyOS VM (does VMware's driver have Vulkan 1.3?).
 

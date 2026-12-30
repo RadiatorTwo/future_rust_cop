@@ -437,19 +437,40 @@ impl Gpu {
 
     /// The AO and the sun's shadow over the view's box (GL's, from below), as `ao::Ssao::run`
     /// (`sun`: screen-space or the shadow map just drawn; `show` as its last pass takes it).
-    /// A view's rays (`raytrace.rs`; as `vk::Vk::sun_rays` for OpenGL, but in this picture's
-    /// commands, nothing waited for): its depth into the rays' image, then the scene of `frame`
+    /// A view's rays (`raytrace.rs`), in this picture's commands, nothing waited for: its depth
+    /// into the rays' image, then the scene of `frame`
     /// built and the rays toward the sun (`sun`, view space, y up as GL's) and `lights`
     /// (`lights::casters`) shot, with `ao` the AO's too. True: the image is ready for `ao`
     /// (`Sun::Traced`) and `lights`.
     pub fn sun_rays(&mut self, v: &mut Vkr, frame: &super::scene::Frame, sun: [f32; 3], lights: &[[f32; 4]], ao: bool) -> bool {
+        self.trace(v, frame, Some((sun, lights, ao)))
+    }
+
+    /// `FCOP_GBUFFER=rt`: what the rays meet in the scene of `frame`, seen from its camera,
+    /// instead of the view's picture (in its box).
+    pub fn rt_debug(&mut self, v: &mut Vkr, frame: &super::scene::Frame, clip: [i32; 4]) {
+        use super::vpost::{Blend, Frag};
+        if !self.trace(v, frame, None) {
+            return;
+        }
+        let (Some(t), Some(img)) = (&self.target, &self.rays) else { return };
+        let Some(r) = rect(clip, (t.w, t.h)) else { return };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        match self.post.pipeline(v, Frag::Show, drawn.format, t.samples, Blend::None) {
+            Ok(p) => self.post.draw(v, p, drawn, r, &[(0, img.view, v.nearest)], &[]),
+            Err(e) => super::log!("error: vulkan: the rays' picture: {e}"),
+        }
+    }
+
+    /// The rays of a view into the rays' image, which is then ready to sample: the sun's
+    /// (`sun_rays`: toward the sun, the lights, with the AO's), or without them the debug picture.
+    fn trace(&mut self, v: &mut Vkr, frame: &super::scene::Frame, shadows: Option<([f32; 3], &[[f32; 4]], bool)>) -> bool {
         use super::raytrace::{Rt, SUN_SLOTS};
         use super::vpost::{Blend, Frag, words};
         const FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
         let Gpu { target, post, rt, rays, rays_at, .. } = self;
         let Some(t) = target else { return false };
-        let Some((g, _)) = &t.gbuf else { return false };
-        if !v.ray_query {
+        if !v.ray_query || shadows.is_some() && t.gbuf.is_none() {
             return false;
         }
         // what the CPU writes for the rays is read when the picture's commands run: a set of
@@ -476,19 +497,24 @@ impl Gpu {
                 }
             }
             let img = rays.as_ref().unwrap();
-            // the depth into R
-            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-            let p = post.pipeline(v, Frag::RtDepth(t.samples > 1), FORMAT, 1, Blend::None)?;
-            let all = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
-            let focal = 4096.0 * h as f32 / 1920.0;
-            post.draw(v, p, img, all, &[(0, g.view, v.nearest)], &words(&[w, h, focal.to_bits()]));
-            v.end_rendering();
+            if let (Some(_), Some((g, _))) = (shadows, &t.gbuf) {
+                // the depth into R
+                v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                let p = post.pipeline(v, Frag::RtDepth(t.samples > 1), FORMAT, 1, Blend::None)?;
+                let all = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: w, height: h } };
+                let focal = 4096.0 * h as f32 / 1920.0;
+                post.draw(v, p, img, all, &[(0, g.view, v.nearest)], &words(&[w, h, focal.to_bits()]));
+                v.end_rendering();
+            }
             // the rays write beside it
             v.transition(img, vk::ImageLayout::GENERAL);
             let cmd = v.cmd();
             let rt = rt.as_mut().unwrap();
             rt.picture(v.pictures);
-            rt.shadow(cmd, img.view, w, h, frame, sun, lights, ao, slot, true)?;
+            match shadows {
+                Some((sun, lights, ao)) => rt.shadow(cmd, img.view, w, h, frame, sun, lights, ao, slot)?,
+                None => rt.record(cmd, img.view, w, h, frame, slot)?,
+            }
             v.transition(img, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
             Ok(())
         };
@@ -496,7 +522,7 @@ impl Gpu {
             Ok(()) => true,
             Err(e) => {
                 // (what was recorded stays in the picture's commands: its objects are kept)
-                super::log!("error: vulkan: sun's rays: {e}");
+                super::log!("error: vulkan: rays: {e}");
                 super::shadows::set_rays_ready(false);
                 false
             }

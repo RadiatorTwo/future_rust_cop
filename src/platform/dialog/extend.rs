@@ -672,10 +672,10 @@ pub fn init(d: &mut Dialog) {
         }
         if let Some(c) = d.control(SHADOWS) {
             if let Kind::Combo { items, sel, .. } = &mut c.kind {
-                // ray traced: Vulkan presents from the next start (the map until then); a device
-                // without ray queries draws the map
-                use crate::platform::{shadows, vk};
-                let rays = match (shadows::rays_ready(), vk::wanted()) {
+                // ray traced: the Vulkan renderer's, from the next start (the map until then); a
+                // device without ray queries draws the map
+                use crate::platform::{shadows, vkr};
+                let rays = match (shadows::rays_ready(), vkr::wanted()) {
                     (true, _) => "Ray Traced",
                     (false, false) => "Ray Traced (restart)",
                     (false, true) => "Ray Traced (not available)",

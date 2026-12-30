@@ -193,15 +193,6 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   with FCOP_INPUT "4000:click@160,162 5000:click@317,120 6000:click@300,146 7000:click@232,386",
   the other "6000:click@160,192 7000:click@317,73 8000:click@300,99 10000:click@320,125
   11000:click@232,435", then START (484,303) on both),
-  `vk.rs` (PLAN-RTX.md step 1, `FCOP_VULKAN=1`: Vulkan (ash, loaded at run time) presents;
-  GL draws the window's picture into an image both share (GL_EXT_memory_object / _semaphore,
-  Win32 handles; the memory handle may be closed only after glTexStorageMem2DEXT, else
-  NVIDIA's GL draws into memory of its own: black), its context on a hidden window
-  (`Gl::new_window`, window events of other windows ignored); Vulkan copies it flipped into the
-  swapchain (FIFO with V-Sync, else IMMEDIATE/MAILBOX); a ring of 3 shared images, GL never
-  waits (the fence of the copy two pictures back is waited first), only signals (that call
-  blocks until the GPU is done: ~435 fps against GL's ~557). No usable device: GL as before.
-  `FCOP_VK_VALIDATE=1` logs the validation layer's messages),
   `window.rs` (winit window and input; main thread only, other threads' frames are shown
   at the next pump), `gl.rs` (the OpenGL 3.3 context: shows a 2D frame or a rendered texture,
   letterboxed, with the dialog overlay on top; alpha is not written to the window, as Wayland
@@ -351,15 +342,17 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   terrain pass gives each block's camera-space origin and axes (`scene::terrain_block`, 16
   terrain units to a model unit, height axis / 256) and each kept tile's corners
   (`scene::terrain_tile`); world frame = camera taken out.
-- `raytrace.rs` (PLAN-RTX.md, `FCOP_GBUFFER=rt` with `FCOP_VULKAN=1`): BLAS per model vertex
+- `raytrace.rs` (PLAN-RTX.md; the Vulkan renderer's, `vkr.rs` / `vglide.rs`: OpenGL has no rays
+  (the interop `vk.rs`, GL drawing and Vulkan presenting and tracing, was removed 2026-12-31;
+  in the history); `FCOP_GBUFFER=rt` its debug picture): BLAS per model vertex
   range / part (`scene::model_mesh`) and terrain block (`scene::block_mesh`, all its tiles as
   `terrain.rs` walks them), cached until the mission changes (`scene::Frame::generation`); a
   TLAS of the last view's instances (`scene::take_frame`, set in `scene::overlay`) rebuilt in
-  place each picture (instance buffers per picture in flight); a compute shader with ray query
+  place each picture (instance buffers per picture in flight and view); a compute shader with ray query
   (`shaders/rt_debug.comp`; SPIR-V checked in, rebuilt with the Vulkan SDK's
   `glslc --target-env=vulkan1.2 -O shaders/rt_debug.comp -o shaders/rt_debug.spv`) shoots a
-  ray per pixel from the game's camera; `vk.rs` copies that picture into the swapchain instead
-  of GL's. The RT device extensions/features are enabled whenever the device has them (the
+  ray per pixel from the game's camera; `Gpu::rt_debug` shows that picture in the view's
+  place (`shaders/show.frag`). The RT device extensions/features are enabled whenever the device has them (the
   shadow mode can change while playing); the scene is collected only with this switch or
   `Shadows` 3 (`scene::rays`). The frame is
   the whole level: every terrain map block (map [0x4a31ac] +4 width, +8 rows, cells from
@@ -369,18 +362,18 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   that high above.
   Sun shadows by rays (PLAN-RTX.md step 5, REG_DWORD `Shadows` 3 "Ray Traced", always listed in
   Advanced Graphics beside Screen-Space and Shadow Map (the map stays, the user); `FCOP_SHADOWS=3`).
-  Chosen, Vulkan presents from the next start (`vk::wanted`: `Shadows` 3 or `FCOP_VULKAN=1`, `=0`
-  never; decided once at the window); until then, or without a ray query device or after an error
+  Chosen, the Vulkan renderer draws from the next start (`vkr::wanted`: REG_DWORD `Vulkan` or
+  `Shadows` 3, `FCOP_RENDERER=gl` never; decided once at the window; under GL `Shadows` 3 is
+  the shadow map); until then, or without a ray query device or after an error
   (`shadows::rays_ready`), the shadow map is drawn (`shadows::map()`), the item reads "Ray Traced
   (restart)" / "(not available)": in `glide::post_3d` per view,
-  synchronously: GL copies the G-buffer depth (R; MS: sample 0) into a shared RG32F image
-  (`vk::Vk::sun_rays`, GL handle closed after glTexStorageMem2DEXT as the present's), signals a
-  semaphore; Vulkan builds the view's scene (`scene::take_frame`) and runs
-  `shaders/rt_shadow.comp` (place from depth, pulled toward the camera and off the surface along its
+  in the picture's own commands (`vglide::Gpu::sun_rays`): the G-buffer depth (R; MS: sample 0)
+  into an RGBA32F image (`shaders/rt_depth.frag`), the view's scene built (`scene::take_frame`)
+  and `shaders/rt_shadow.comp` run (place from depth, pulled toward the camera and off the surface along its
   normal from the depth by 2 + 0.002 z each (toward the camera alone: shadow flicker on ground seen
   at a flat angle), one ray
-  toward the sun, terminate on first hit) writing G = 1 where blocked, signals back; GL waits on
-  the GPU, the AO's last pass (`ao::Sun::Traced`, `use_sun` 2) takes G times the N·L fade the
+  toward the sun, terminate on first hit) writing G = 1 where blocked; the AO's last pass (`vglide::Sun::Traced`, `use_sun` 2 in
+  `shaders/ao_apply.frag`) takes G times the N·L fade the
   map has. Keyed texels (lattices, railings, trees) let light through: each triangle's material
   (`scene::Material`: corners' u v bytes, page; models: face flags & 0x80 textured, the model's
   +0x28 points at the first `3DTL` entry, the face's u16 at +2 adds; terrain: texture word at
@@ -415,9 +408,8 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   ~+290 µs a view at 1280x960. With the dynamic lights on, the same shader traces the 8 strongest merged
   lights too (`lights::casters` -> binding 4: count, `LIGHT_SKIP`, view-space place and reach):
   one ray from each pixel within reach, ending 0.3 of the reach short of the light (its holder);
-  G = sun share + 2 * a bit per blocked light (ao's `share()` takes the sun's part, the lights'
-  pass reads the bits as `lmask` instead of its march; `lmask` always on unit 4: a 2D sampler on
-  the multisampled depth's unit 0 failed the draw). "Ray-Traced Light Shadows" off: the march. The TLAS
+  G = sun share + 2 * a bit per blocked light (`ao_apply.frag`'s `share()` takes the sun's part,
+  `lights.frag` reads the bits as `lmask` instead of its march). "Ray-Traced Light Shadows" off: the march. The TLAS
   (ALLOW_UPDATE) is refitted in place while its instances name the same BLAS in the same order as
   at its last build (`Rt::refs`; other BLAS in a slot lost the device), else and every `REBUILD`
   (30) pictures built anew: ~98 -> ~24 µs a view.
@@ -657,19 +649,21 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `licence()` gives `nvngx_dlss.license.txt` to show first. Test (network, ~37 MB, ~3 s):
   `cargo test --release --lib sdk -- --ignored` (FCOP_SDK_HASHES=1: hashes only logged, for a
   new version).
-- `streamline.rs` (Windows only, `FCOP_DLSS=1`, decided at start; it makes `vk::wanted`): NVIDIA
+- `streamline.rs` (Windows only; not called at present: DLSS ran on pictures GL drew, through
+  the interop `vk.rs` removed 2026-12-31 (in the history: `Vk::new`, `Vk::dlss`), and is to run
+  in the Vulkan renderer, PLAN-RTX.md step 6; `vkr::dlss_ready` is false until then): NVIDIA
   Streamline. Our own declarations after its MIT headers (structures: header next / GUID /
-  version). `init` (in `Vk::new`, before the instance): `sl.interposer.dll` from
+  version). `init` (before the instance is made): `sl.interposer.dll` from
   `game_files/DLSS` (full path without the verbatim prefix canonicalize adds: with it Streamline
   took its plugins for unsigned and NGX missed DLSS), its signature checked (WinVerifyTrust),
   `slInit` (Vulkan, custom engine, our `PROJECT_ID`, its log into ours), then ash loads the
   interposer as the Vulkan loader; `supported(phys)` after vkCreateDevice. The driver's newer
   OTA plugins (ProgramData/NVIDIA/NGX/models) are taken before ours (ours "duplicate"); NGX
-  loads `nvngx_dlss.dll` (310.9.16) from our folder. The DLSS pass (`Vk::dlss`, called in
-  `glide::post_3d` before bloom and tone mapping; `streamline::evaluate`): so far DLAA at the
-  target's size; GL copies the picture, depth (`vk::DLSS_NEAR` / z) and motion vectors into
-  shared images, Vulkan evaluates into an output GL draws back; jitter and motion vectors are on
-  while `vk::dlss_ready`. Open: sl.common logs its Vulkan hooks
+  loads `nvngx_dlss.dll` (310.9.16) from our folder. The DLSS pass as it was (`Vk::dlss`, called in
+  `glide::post_3d` before bloom and tone mapping; `streamline::evaluate`): DLAA at the
+  target's size; GL copied the picture, depth (8 / z) and motion vectors into shared images,
+  Vulkan evaluated into an output GL drew back; jitter and motion vectors are on while
+  `vkr::dlss_ready`. Open: sl.common logs its Vulkan hooks
   (CmdBindPipeline, CmdBindDescriptorSets, BeginCommandBuffer) "NOT supported".
 - `jitter.rs`: subpixel jitter for DLSS (PLAN-RTX.md step 3; `FCOP_JITTER=1`, debug menu
   Renderer page, off: without a temporal filter the picture only shakes). Halton (2, 3), 8
@@ -680,7 +674,9 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `reproject` samples the last picture with its own jitter (standing: ~3 against ~0.3 without,
   bilinear resampling; the wrong sign gave ~9).
 - `vkr.rs`, `vglide.rs` (PLAN-RTX.md step 6, `FCOP_RENDERER=vulkan`): the Vulkan renderer, no
-  OpenGL at all (`window::Screen::Vk`; GL stays the default until it matches). `vkr.rs`: its
+  OpenGL at all (`window::Screen::Vk`; GL stays the default until it matches; chosen by
+  REG_DWORD `Vulkan`, "Vulkan" in Preferences' Renderer list, or by `Shadows` 3;
+  `FCOP_VK_VALIDATE=1` logs the validation layer's messages). `vkr.rs`: its
   own instance/device (Vulkan 1.3, dynamic rendering, push descriptors), swapchain, two
   pictures in flight (one command buffer each, begun at first use by `Vkr::cmd`, which also
   frees that picture's staging memory and trash), uploads by a staging ring, `begin_rendering`
@@ -698,7 +694,7 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   (`Shadows` 3 on a device with ray queries, `Vkr::ray_query`; `Gpu::sun_rays`: the depth into
   its RGBA32F image by `shaders/rt_depth.frag`, `raytrace::Rt::shadow` recorded into the
   picture's own commands with `top_down` (rt_shadow.comp's `lens.z`: the first row is the top),
-  no interop and nothing waited for: ~1300 fps against ~910 through GL; buffers the CPU writes
+  nothing waited for: ~1300 fps against ~910 through the GL interop there was; buffers the CPU writes
   and the descriptor set per picture in flight and view, `raytrace::SUN_SLOTS`, what is
   replaced freed two pictures later, `Rt::picture` / `retire`; `scene::collect_view` keeps the
   view's scene; `Sun::Traced` in `ao_apply.frag`, `lrays` in `lights.frag`). Not yet: lit

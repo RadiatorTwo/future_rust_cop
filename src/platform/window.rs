@@ -40,8 +40,8 @@ pub enum Input {
     DebugMenu,
 }
 
-/// What shows the window: OpenGL (`gl.rs`, with Vulkan presenting for it with FCOP_VULKAN), or
-/// the Vulkan renderer alone (`vkr.rs`, FCOP_RENDERER=vulkan).
+/// What shows the window: OpenGL (`gl.rs`), or the Vulkan renderer (`vkr.rs`: chosen in
+/// Preferences, with ray traced shadows, or FCOP_RENDERER=vulkan).
 pub enum Screen {
     Gl(Gl),
     Vk(Box<super::vkr::Vkr>),
@@ -861,7 +861,7 @@ fn new_screen(el: &ActiveEventLoop, attrs: winit::window::WindowAttributes) -> (
             Err(e) => log!("vulkan: window: {e}"),
         }
     }
-    let (win, gl) = Gl::new_window(el, attrs);
+    let (win, gl) = Gl::new(el, attrs, super::fps::vsync());
     (win, Screen::Gl(gl))
 }
 
@@ -1027,7 +1027,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, wid: WindowId, e: WindowEvent) {
-        // only the game's window (with Vulkan GL has a hidden one of its own)
+        // only the game's window
         if self.window.as_ref().is_some_and(|w| w.id() != wid) {
             return;
         }

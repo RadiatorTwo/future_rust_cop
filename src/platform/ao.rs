@@ -435,31 +435,9 @@ uniform sampler2D ao;
 uniform float strength;
 uniform int show;       // 0 the AO as a factor, 1 the depth, 2 the AO alone
 uniform int use_half;   // the half-resolution pass ran (AO, a half-resolution sun's shadow)
-uniform int use_sun;    // the sun's shadow per pixel: 1 the map (shadows.rs), 2 traced by rays
+uniform int use_sun;    // the sun's shadow per pixel: the map (shadows.rs)
 uniform float sun_k;
-uniform sampler2D rmask; // traced: G the share of rays toward the sun blocked, plus 2 * the lights' bits, B the AO's share open
-uniform vec3 rsun;       // traced: toward the sun, view space
-uniform int use_rtao;    // the AO from rmask's B
 out vec4 o;
-// traced: the share of rays blocked, filtered over 5x5 pixels on this surface (each pixel turns
-// its rays into the sun disc otherwise: noise); its depth is rmask's R
-// (x the sun's share, y the AO's share open, already blurred by the rays' pass)
-float share(float g) { return g - 2.0 * floor(g * 0.5); }
-vec2 traced(ivec2 q, float z) {
-    ivec2 size = textureSize(rmask, 0);
-    float tol = 0.02 * z + 4.0;
-    vec2 sum = vec2(0.0);
-    float wsum = 0.0;
-    for (int j = -2; j <= 2; j++)
-        for (int i = -2; i <= 2; i++) {
-            vec3 m = texelFetch(rmask, clamp(q + ivec2(i, j), ivec2(0), size - 1), 0).rgb;
-            float w = m.r > 0.0 ? max(1.0 - abs(m.r - z) / tol, 0.0) : 0.0;
-            sum += vec2(share(m.g), m.b) * w;
-            wsum += w;
-        }
-    vec3 m = texelFetch(rmask, q, 0).rgb;
-    return wsum > 1e-4 ? sum / wsum : vec2(share(m.g), m.b);
-}
 void main() {
     ivec2 q = ivec2(gl_FragCoord.xy);
     vec2 g = G(q);
@@ -508,12 +486,7 @@ void main() {
     if (z > 0.0 && use_sun != 0) {
         vec3 p = P(vec2(q), z);
         vec3 n = N(q, z, p, 1);
-        // traced: faces turned away and those the sun grazes are the game's own shading, as the map's
-        vec2 t = use_sun == 2 ? traced(q, z) : vec2(0.0, 1.0);
-        float s = use_sun == 2 ? t.x * smoothstep(0.02, 0.15, dot(n, normalize(rsun))) : sun_shadow(p, n);
-        v *= 1.0 - sun_k * s;
-        // (squared: the plain share open was much weaker than the SSAO it replaces)
-        if (use_rtao != 0) v *= t.y * t.y;
+        v *= 1.0 - sun_k * sun_shadow(p, n);
     }
     if (show == 2) { o = vec4(vec3(v), 1.0); return; }
     o = vec4(vec3(mix(1.0, v, strength * (1.0 - clamp(g.g, 0.0, 1.0)))), 1.0);
@@ -528,9 +501,6 @@ pub enum Sun<'a> {
     Ray([f32; 3]),
     /// the view's shadow map
     Map(&'a super::shadows::View),
-    /// traced by rays (`vk::Vk::sun_rays`): a texture whose G is 1 where blocked, toward the sun
-    /// in view space, and whether its B holds the AO (`traced`)
-    Traced(glow::Texture, [f32; 3], bool),
 }
 
 /// A half-resolution texture and its framebuffer.
@@ -631,12 +601,9 @@ impl Ssao {
         let (sun_half, sun_full) = match sun {
             Sun::Ray(_) => (1, false),
             Sun::Map(_) if !look.full => (2, false),
-            Sun::Map(_) | Sun::Traced(..) => (0, true),
+            Sun::Map(_) => (0, true),
             Sun::None => (0, false),
         };
-        // the AO by rays: in the last pass, not at half resolution
-        let rtao = matches!(sun, Sun::Traced(_, _, true));
-        let ao = ao && !rtao;
         let half_pass = ao || sun_half != 0;
         // the shadow map's uniforms (and texture, on unit 2) for a program
         let set_map = |u: &dyn Fn(&'static str) -> Option<glow::UniformLocation>| {
@@ -740,25 +707,14 @@ impl Ssao {
             gl.uniform_1_f32(u("strength").as_ref(), STRENGTH);
             gl.uniform_1_i32(u("show").as_ref(), show);
             gl.uniform_1_i32(u("use_half").as_ref(), half_pass as i32);
-            gl.uniform_1_i32(u("use_sun").as_ref(), if matches!(sun, Sun::Traced(..)) { 2 } else { sun_full as i32 });
+            gl.uniform_1_i32(u("use_sun").as_ref(), sun_full as i32);
             gl.uniform_1_f32(u("sun_k").as_ref(), super::shadows::sun_strength());
             if sun_full {
                 set_map(&u);
             }
-            gl.uniform_1_i32(u("use_rtao").as_ref(), rtao as i32);
-            if let Sun::Traced(t, d, _) = sun {
-                gl.active_texture(glow::TEXTURE4);
-                gl.bind_texture(glow::TEXTURE_2D, Some(t));
-                gl.active_texture(glow::TEXTURE0);
-                gl.uniform_3_f32(u("rsun").as_ref(), d[0], d[1], d[2]);
-            }
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             if matches!(sun, Sun::Map(_)) {
                 gl.active_texture(glow::TEXTURE2);
-                gl.bind_texture(glow::TEXTURE_2D, None);
-            }
-            if matches!(sun, Sun::Traced(..)) {
-                gl.active_texture(glow::TEXTURE4);
                 gl.bind_texture(glow::TEXTURE_2D, None);
             }
             gl.disable(glow::BLEND);

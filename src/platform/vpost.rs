@@ -22,6 +22,8 @@ pub enum Frag {
     Lights(bool),
     /// the depth into the rays' image (`vglide::Gpu::sun_rays`)
     RtDepth(bool),
+    /// a picture as it is
+    Show,
 }
 
 impl Frag {
@@ -40,6 +42,7 @@ impl Frag {
             Frag::Lights(true) => include_bytes!("../../shaders/lights_ms_frag.spv"),
             Frag::RtDepth(false) => include_bytes!("../../shaders/rt_depth_frag.spv"),
             Frag::RtDepth(true) => include_bytes!("../../shaders/rt_depth_ms_frag.spv"),
+            Frag::Show => include_bytes!("../../shaders/show_frag.spv"),
         }
     }
 }

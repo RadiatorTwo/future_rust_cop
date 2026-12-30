@@ -1,7 +1,12 @@
 //! NVIDIA Streamline (PLAN-RTX.md step 4): DLSS through its `sl.interposer.dll`, downloaded on the
-//! player's choice (`sdk.rs`). With Vulkan the interposer is loaded in place of `vulkan-1.dll`
-//! (`vk.rs`): its vkCreateInstance / vkCreateDevice add what the features need. `slInit` must run
-//! before that (`init`).
+//! player's choice (`sdk.rs`). With Vulkan the interposer is loaded in place of `vulkan-1.dll`:
+//! its vkCreateInstance / vkCreateDevice add what the features need. `slInit` must run before
+//! that (`init`).
+//!
+//! Not used at present (PLAN-RTX.md step 6): DLSS ran on pictures OpenGL drew, through the
+//! interop that is gone (`vk.rs`, in the history up to 2026-12-31: `Vk::new` called `init` and
+//! `supported`, `Vk::dlss` `evaluate`); the Vulkan renderer (`vkr.rs`, `vglide.rs`) is to call
+//! these with its own images.
 //!
 //! The declarations below follow Streamline's headers (MIT, NVIDIA): its structures begin with
 //! a header (next in chain, a GUID naming the structure, its version), members only ever added
@@ -337,7 +342,7 @@ fn load_proxies() {
     }
 }
 
-/// Streamline started (`slInit`): the interposer's path, which `vk.rs` loads as the Vulkan
+/// Streamline started (`slInit`): the interposer's path, to be loaded as the Vulkan
 /// loader. None while DLSS is not wanted, its files are missing or Streamline failed (logged).
 pub fn init() -> Option<PathBuf> {
     if !wanted() {

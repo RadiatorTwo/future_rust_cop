@@ -54,10 +54,6 @@ pub struct Gl {
     /// what is shown: a texture, its size, whether its pixels are 0RGB/ARGB words (2D frames:
     /// the bytes are B G R A), and the gamma to show it with
     pub shown: (glow::Texture, u32, u32, bool, f32),
-    /// Vulkan presents the pictures (`vk.rs`, FCOP_VULKAN=1); GL's context is then on a hidden
-    /// window of its own
-    vk: Option<super::vk::Vk>,
-    _gl_window: Option<Window>,
     /// V-Sync is on (the swap interval set last)
     vsync: bool,
 }
@@ -196,29 +192,6 @@ fn swap_interval(vsync: bool) -> SwapInterval {
 }
 
 impl Gl {
-    /// Create the game's window: shown by Vulkan with FCOP_VULKAN=1 when it can, else by GL.
-    pub fn new_window(el: &ActiveEventLoop, attrs: WindowAttributes) -> (Window, Gl) {
-        if super::vk::wanted() {
-            match Self::with_vulkan(el, attrs.clone()) {
-                Ok(r) => return r,
-                Err(e) => super::log!("vulkan: {e}; OpenGL shows the window"),
-            }
-        }
-        Self::new(el, attrs, super::fps::vsync())
-    }
-
-    /// The window for Vulkan, GL on a hidden one.
-    fn with_vulkan(el: &ActiveEventLoop, attrs: WindowAttributes) -> Result<(Window, Gl), String> {
-        let hidden = Window::default_attributes().with_visible(false).with_inner_size(winit::dpi::PhysicalSize::new(64, 64));
-        let (gl_window, mut g) = Self::new(el, hidden, super::fps::vsync());
-        let win = el.create_window(attrs).map_err(|e| format!("window: {e}"))?;
-        let display = g.context.display();
-        let v = super::vk::Vk::new(&win, &g.gl, &|s| display.get_proc_address(s))?;
-        g.vk = Some(v);
-        g._gl_window = Some(gl_window);
-        Ok((win, g))
-    }
-
     /// Create the window with an OpenGL 3.3 context. `vsync` is passed in: the Linux start
     /// window (`fcop --splash`, a process of its own) has no game folder to read settings from.
     pub fn new(el: &ActiveEventLoop, attrs: WindowAttributes, vsync: bool) -> (Window, Gl) {
@@ -290,7 +263,7 @@ impl Gl {
         upload(&gl, frame, &vec![0; 640 * 480], 640, 480);
         let overlay = texture(&gl, true);
         let video = texture(&gl, true);
-        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync, vk: None, _gl_window: None };
+        let g = Gl { gl, surface: Some(surface), context, config, blit, vao, frame, overlay, has_overlay: false, menu_shell: None, menu_shell_active: false, menu_progress: None, menu_section: None, menu_stats_page: super::alternative_menu::StatsPage::CrimeWar, menu_hint: 0, raw_frame: None, stats: None, touch: None, video, video_size: None, shown: (frame, 640, 480, true, 1.0), vsync };
         (win, g)
     }
 
@@ -384,16 +357,8 @@ impl Gl {
     }
 
     /// V-Sync: the swap waits for the screen's next refresh.
-    /// The context and the Vulkan presenter, when there is one.
-    pub fn parts(&mut self) -> (&glow::Context, Option<&mut super::vk::Vk>) {
-        (&self.gl, self.vk.as_mut())
-    }
-
     pub fn set_vsync(&mut self, on: bool) {
         self.vsync = on;
-        if let Some(v) = &self.vk {
-            return v.set_vsync(on);
-        }
         let Some(surface) = &self.surface else { return };
         if let Err(e) = surface.set_swap_interval(&self.context, swap_interval(on)) {
             super::log!("warn: V-Sync {}: {e}", if on { "on" } else { "off" });
@@ -401,9 +366,6 @@ impl Gl {
     }
 
     pub fn resize(&self, w: u32, h: u32) {
-        if let Some(v) = &self.vk {
-            return v.resized();
-        }
         if let (Some(s), Some(w), Some(h)) = (&self.surface, NonZeroU32::new(w), NonZeroU32::new(h)) {
             s.resize(&self.context, w, h);
         }
@@ -447,18 +409,13 @@ impl Gl {
         // (Android, in the background: nothing to draw into)
         self.surface.as_ref()?;
         let stats = stats.then(super::stats::pixels);
-        // with Vulkan: into the image it presents, the window's size
-        let target = match &mut self.vk {
-            Some(v) => Some(v.begin(&self.gl, w, h)?),
-            None => None,
-        };
         let gl = &self.gl;
         let (tex, fw, fh, words, gamma) = self.shown;
         let (ox, oy, s) = super::window::fit(fw, fh, w, h);
         let (x0, y0) = (ox / w as f64 * 2.0 - 1.0, 1.0 - oy / h as f64 * 2.0);
         let (x1, y1) = (x0 + fw as f64 * s / w as f64 * 2.0, y0 - fh as f64 * s / h as f64 * 2.0);
         unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, w as i32, h as i32);
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
@@ -559,19 +516,14 @@ impl Gl {
         if let Some(new) = stats {
             self.draw_stats(new, w, h);
         }
-        match &mut self.vk {
-            Some(v) => v.end(&self.gl),
-            None => {
-                if let Some(s) = &self.surface {
-                    let _ = s.swap_buffers(&self.context);
-                }
-                // 2D frames (menus, videos) with V-Sync: wait for the swap. The driver may queue several
-                // swaps ahead of the screen, and the menu's highlight then followed the mouse that many
-                // refreshes late (issue #57). 3D pictures are paced by `fps.rs` and left alone.
-                if self.vsync && words {
-                    unsafe { self.gl.finish() };
-                }
-            }
+        if let Some(s) = &self.surface {
+            let _ = s.swap_buffers(&self.context);
+        }
+        // 2D frames (menus, videos) with V-Sync: wait for the swap. The driver may queue several
+        // swaps ahead of the screen, and the menu's highlight then followed the mouse that many
+        // refreshes late (issue #57). 3D pictures are paced by `fps.rs` and left alone.
+        if self.vsync && words {
+            unsafe { self.gl.finish() };
         }
         out
     }
