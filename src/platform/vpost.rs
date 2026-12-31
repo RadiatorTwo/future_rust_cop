@@ -43,6 +43,8 @@ pub enum Frag {
     MotionCheck,
     /// lines of one colour (`scene::lines`; `draw_mesh`: 2 floats a vertex, clip space)
     Lines,
+    /// the depth as DLSS takes it (`vglide::Gpu::dlss`)
+    DlssDepth(bool),
 }
 
 impl Frag {
@@ -75,6 +77,8 @@ impl Frag {
             Frag::MotionShow => include_bytes!("../../shaders/motion_show_frag.spv"),
             Frag::MotionCheck => include_bytes!("../../shaders/motion_check_frag.spv"),
             Frag::Lines => include_bytes!("../../shaders/lines_frag.spv"),
+            Frag::DlssDepth(false) => include_bytes!("../../shaders/dlss_depth_frag.spv"),
+            Frag::DlssDepth(true) => include_bytes!("../../shaders/dlss_depth_ms_frag.spv"),
         }
     }
 }

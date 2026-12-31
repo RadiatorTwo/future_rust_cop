@@ -32,6 +32,17 @@ pub enum Sun {
 /// Bytes of a batch's push constants (`shaders/glide.*`).
 const PUSH: u32 = 96;
 
+/// The z of depth 1 given to DLSS (depth = `DLSS_NEAR` / z, inverted: 0 far, 1 at the near plane).
+const DLSS_NEAR: f32 = 8.0;
+/// What DLSS's images are made for: Streamline is told, and reads and writes them as it likes.
+const DLSS_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
+    vk::ImageUsageFlags::STORAGE.as_raw()
+        | vk::ImageUsageFlags::SAMPLED.as_raw()
+        | vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
+        | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
+);
+
 /// The vertex ring of a picture in flight.
 const RING: u64 = 16 << 20;
 
@@ -110,6 +121,9 @@ pub struct Gpu {
     motion: Option<Img>,
     motion_kept: super::motion::Kept,
     motion_last: Option<Img>,
+    /// DLSS's images, all the target's size (`dlss`): the picture in (RGBA16F), its depth (R32F,
+    /// `DLSS_NEAR` / z), the picture out (RGBA16F)
+    dlss: Option<[Img; 3]>,
     /// the heat shimmer's sources (`heat`), and its clock
     heat_tex: Option<Img>,
     heat_start: std::time::Instant,
@@ -240,6 +254,7 @@ impl Gpu {
                 motion: None,
                 motion_kept: Default::default(),
                 motion_last: None,
+                dlss: None,
                 heat_tex: None,
                 heat_start: std::time::Instant::now(),
                 smoke_tex: v.image(32, 2, vk::Format::R32G32B32A32_SFLOAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, 1, 1, vk::SampleCountFlags::TYPE_1, false)?,
@@ -916,8 +931,7 @@ impl Gpu {
         let ms = samples > 1;
         let mut run = |v: &mut Vkr| -> Result<(), String> {
             if motion.as_ref().is_none_or(|m| (m.w, m.h) != (tw, th)) {
-                let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
-                let m = v.image(tw, th, FORMAT, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?;
+                let m = v.image(tw, th, FORMAT, DLSS_USAGE, 1, 1, vk::SampleCountFlags::TYPE_1, false)?;
                 if let Some(old) = motion.replace(m) {
                     v.trash(Trash::Img(old));
                 }
@@ -974,6 +988,85 @@ impl Gpu {
         };
         if let Err(e) = run(v) {
             super::log!("error: vulkan: motion vectors: {e}");
+        }
+    }
+
+    /// DLSS over the view's box (GL's, from below; PLAN-RTX.md step 4), before bloom and tone
+    /// mapping: the lit picture (resolved), its depth and this view's motion vectors (`motion`,
+    /// run before) go to Streamline in the picture's own commands, its output is drawn back over
+    /// the view. DLAA: in and out the same size. False when it did not run (an error: logged,
+    /// off for good).
+    #[cfg(windows)]
+    pub fn dlss(&mut self, v: &mut Vkr, clip: [i32; 4], view: usize) -> bool {
+        use super::streamline;
+        use super::vpost::{Blend, Frag, words};
+        const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+        let Gpu { target, post, motion, dlss, .. } = self;
+        let (Some(t), Some(mv)) = (target, motion) else { return false };
+        let Some((g, _)) = &t.gbuf else { return false };
+        let Some(r) = rect(clip, (t.w, t.h)) else { return false };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        let focal = 4096.0 * t.h as f32 / 1920.0;
+        let mut run = |v: &mut Vkr| -> Result<(), String> {
+            if dlss.as_ref().is_none_or(|d| (d[0].w, d[0].h) != (t.w, t.h)) {
+                let make = |v: &Vkr, format| v.image(t.w, t.h, format, DLSS_USAGE, 1, 1, vk::SampleCountFlags::TYPE_1, false);
+                let new = [make(v, FORMAT)?, make(v, vk::Format::R32_SFLOAT)?, make(v, FORMAT)?];
+                for old in dlss.replace(new).into_iter().flatten() {
+                    v.trash(Trash::Img(old));
+                }
+            }
+            let [colour, depth, out] = dlss.as_ref().unwrap();
+            // the picture, resolved; the depth as DLSS takes it
+            let copy = post.copy(v, drawn, r)?;
+            let p = post.pipeline(v, Frag::Show, FORMAT, 1, Blend::None)?;
+            post.draw(v, p, colour, r, &[(0, copy, v.nearest)], &[]);
+            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let p = post.pipeline(v, Frag::DlssDepth(t.samples > 1), vk::Format::R32_SFLOAT, 1, Blend::None)?;
+            post.draw(v, p, depth, r, &[(0, g.view, v.nearest)], &words(&[t.w, t.h, focal.to_bits(), DLSS_NEAR.to_bits()]));
+            v.end_rendering();
+            for i in [colour, depth, mv, out] {
+                v.transition(i, vk::ImageLayout::GENERAL);
+            }
+            let sl = |i: &Img| streamline::Image {
+                image: vk::Handle::as_raw(i.image),
+                memory: vk::Handle::as_raw(i.memory),
+                view: vk::Handle::as_raw(i.view),
+                w: i.w,
+                h: i.h,
+                format: i.format.as_raw() as u32,
+                usage: DLSS_USAGE.as_raw(),
+            };
+            // the view's box in the images (rows from the top, as the jitter then)
+            let b = [r.offset.x as u32, r.offset.y as u32, r.extent.width, r.extent.height];
+            let j = super::jitter::now();
+            let frame = streamline::Frame {
+                index: super::jitter::picture(),
+                view: view as u32,
+                rect: b,
+                out: b,
+                mode: streamline::Mode::Dlaa,
+                jitter: [j[0], -j[1]],
+                focal,
+                near: DLSS_NEAR,
+                hdr: drawn.format == FORMAT,
+                reset: false,
+            };
+            let cmd = v.cmd();
+            streamline::evaluate(vk::Handle::as_raw(cmd) as *mut std::ffi::c_void, &frame, sl(colour), sl(depth), sl(mv), sl(out))?;
+            // its output over the view (Streamline leaves no state of ours bound: every pass
+            // and batch binds its own)
+            v.transition(out, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let p = post.pipeline(v, Frag::Show, drawn.format, t.samples, Blend::None)?;
+            post.draw(v, p, drawn, r, &[(0, out.view, v.nearest)], &[]);
+            Ok(())
+        };
+        match run(v) {
+            Ok(()) => true,
+            Err(e) => {
+                super::log!("error: vulkan: DLSS: {e}");
+                super::vkr::set_dlss_ready(false);
+                false
+            }
         }
     }
 
@@ -1255,7 +1348,7 @@ impl Gpu {
                 v.trash(Trash::Img(i));
             }
         }
-        for i in self.light_tex.take().into_iter().chain(self.heat_tex.take()).chain(self.rays.take()).chain(self.motion.take()).chain(self.motion_last.take()).chain(self.bloom.drain(..)) {
+        for i in self.light_tex.take().into_iter().chain(self.heat_tex.take()).chain(self.rays.take()).chain(self.motion.take()).chain(self.motion_last.take()).chain(self.dlss.take().into_iter().flatten()).chain(self.bloom.drain(..)) {
             v.trash(Trash::Img(i));
         }
         if let Some(t) = self.target.take() {

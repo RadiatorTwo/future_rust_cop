@@ -650,22 +650,26 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   `licence()` gives `nvngx_dlss.license.txt` to show first. Test (network, ~37 MB, ~3 s):
   `cargo test --release --lib sdk -- --ignored` (FCOP_SDK_HASHES=1: hashes only logged, for a
   new version).
-- `streamline.rs` (Windows only; not called at present: DLSS ran on pictures GL drew, through
-  the interop `vk.rs` removed 2026-12-31 (in the history: `Vk::new`, `Vk::dlss`), and is to run
-  in the Vulkan renderer, PLAN-RTX.md step 6; `vkr::dlss_ready` is false until then): NVIDIA
-  Streamline. Our own declarations after its MIT headers (structures: header next / GUID /
+- `streamline.rs` (Windows only; DLSS is the Vulkan renderer's: `FCOP_DLSS=1`, decided at
+  start, makes it draw, `vkr::wanted`; `vkr::dlss_ready` once Streamline started and the device
+  can, false again after an error): NVIDIA Streamline. Our own declarations after its MIT headers (structures: header next / GUID /
   version). `init` (before the instance is made): `sl.interposer.dll` from
   `game_files/DLSS` (full path without the verbatim prefix canonicalize adds: with it Streamline
   took its plugins for unsigned and NGX missed DLSS), its signature checked (WinVerifyTrust),
   `slInit` (Vulkan, custom engine, our `PROJECT_ID`, its log into ours), then ash loads the
   interposer as the Vulkan loader; `supported(phys)` after vkCreateDevice. The driver's newer
   OTA plugins (ProgramData/NVIDIA/NGX/models) are taken before ours (ours "duplicate"); NGX
-  loads `nvngx_dlss.dll` (310.9.16) from our folder. The DLSS pass as it was (`Vk::dlss`, called in
-  `glide::post_3d` before bloom and tone mapping; `streamline::evaluate`): DLAA at the
-  target's size; GL copied the picture, depth (8 / z) and motion vectors into shared images,
-  Vulkan evaluated into an output GL drew back; jitter and motion vectors are on while
-  `vkr::dlss_ready`. Open: sl.common logs its Vulkan hooks
-  (CmdBindPipeline, CmdBindDescriptorSets, BeginCommandBuffer) "NOT supported".
+  loads `nvngx_dlss.dll` (310.9.16) from our folder. The DLSS pass (`vglide::Gpu::dlss`, called in
+  `glide::post_3d` after the view's motion vectors, before bloom and tone mapping;
+  `streamline::evaluate`): DLAA at the target's size, in the picture's own commands: the
+  resolved picture (RGBA16F), the depth (8 / z, `shaders/dlss_depth.frag`) and the vectors
+  (rows from the top, the jitter's y turned to match) in GENERAL layout, the output drawn back
+  over the view (every pass and batch binds its own state after). Jitter and motion vectors
+  are on while `vkr::dlss_ready`. First mission start, 1280x960: ~1410 fps without, ~800 with
+  (MSAA 4), ~1050 with MSAA off. The files are not downloaded by the game yet (the sdk test
+  puts them into `game_files/DLSS`). Open: sl.common logs its Vulkan hooks
+  (CmdBindPipeline, CmdBindDescriptorSets, BeginCommandBuffer) "NOT supported"; MSAA stays on
+  under DLSS; no setting in the menus.
 - `jitter.rs`: subpixel jitter for DLSS (PLAN-RTX.md step 3; `FCOP_JITTER=1`, debug menu
   Renderer page, off: without a temporal filter the picture only shakes). Halton (2, 3), 8
   points, the next at each grBufferSwap. Not in the projection hooks (whole 2560x1920 units,
@@ -705,7 +709,7 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   (`Gpu::motion`, `shaders/motion*.frag`: in pixels with rows from the top; `motion::Kept` is
   what either renderer keeps of the last picture; moved things' triangles through Glide's
   vertex ring, `vpost::Post::draw_mesh`) and the scene overlay's lines (`Gpu::scene_lines`,
-  `scene::lines` for either renderer). Not yet: DLSS (PLAN-RTX.md step 6). An image a pass binds but does
+  `scene::lines` for either renderer) and DLSS (`Gpu::dlss`, see `streamline.rs`). An image a pass binds but does
   not use must still be in the layout the binding names (validation): a stand-in that is there.
 - `wide.rs`: widescreen (Hor+). k = (4/3) / aspect scales camera-space x before the
   projections (0x453740 terrain vertex, 0x457340 object points, 0x457140 sprites) and the

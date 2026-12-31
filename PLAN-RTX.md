@@ -18,9 +18,9 @@ semaphores and `Vk::...` is the history of how the parts were found (the file is
 2026-12-31). GL (`glide.rs`'s `GlBack`) stays as the second renderer (Android's GLES, macOS)
 and has no rays: `Shadows` 3 there is the shadow map, and choosing it makes the Vulkan
 renderer draw from the next start (`vkr::wanted`). main was merged in on 2026-12-30 (Android,
-macOS, the launcher). Open in the Vulkan renderer: motion vectors, the scene overlay's lines,
-DLSS (`streamline.rs` is kept, not called), HD textures untested; then the
-other platforms' builds of this branch (ash is in the shared crate) are to be checked.
+macOS, the launcher). Every pass of GL's 3D picture has its Vulkan one now, DLSS (`FCOP_DLSS=1`) included; HD
+textures checked (against GL 0.10 of 255). Open: the other platforms' builds of this branch
+(ash is in the shared crate), split screen with the rays, a second mission in one run.
 
 ### Until 2026-11-23 (branch `feat/vulkan`)
 
@@ -409,7 +409,20 @@ Order:
       pixels from the bottom left) and the smoke's lights in `shaders/glide.frag` (a texture at
       binding 3 of the batches' set, sent when the view's lights changed). Heat and smoke
       checked by eye only (a rocket's trail: pictures of two runs are not the same moment).
-      Open: motion vectors, the scene overlay's lines, DLSS.
+      Motion vectors and the scene overlay's lines (2026-12-31): `Gpu::motion`
+      (`shaders/motion*.frag`; vectors in pixels, rows from the top; `FCOP_GBUFFER=motion` the
+      same colours as GL's, `=reproject` while turning and walking as dark as GL's: ~6 of 255),
+      `Gpu::scene_lines` (`FCOP_GBUFFER=scene`: against GL 0.44 of 255). Without shadows no
+      view had a camera and neither renderer made vectors: `shadows::camera_wanted`.
+      DLSS (2026-12-31): Streamline started in `Vkr::new` before the instance (its interposer
+      the loader, the device's private data feature on), `Gpu::dlss` per view after its motion
+      vectors: picture, depth (8 / z) and vectors as images in GENERAL layout, evaluated in the
+      picture's own commands (no second command buffer, no fence), the output drawn back.
+      Validation clean; a turning, walking picture at ~25 fps (FCOP_SHOT) without smears.
+      ~1410 fps without, ~800 with (MSAA 4), ~1050 with MSAA off (first mission start,
+      1280x960). Every pass of the GL renderer's 3D picture now has its Vulkan one.
+      Open: MSAA off under DLSS, a setting and the download in the menus (`sdk::fetch` is only
+      called by its test), upscaling (the modes below DLAA need a smaller target).
 
 - [ ] 4. Vulkan the default; GL, glutin, glow and the interop removed; the Linux splash
       drawn without GL. Linux tested in the CachyOS VM (does VMware's driver have Vulkan 1.3?).

@@ -3,10 +3,8 @@
 //! its vkCreateInstance / vkCreateDevice add what the features need. `slInit` must run before
 //! that (`init`).
 //!
-//! Not used at present (PLAN-RTX.md step 6): DLSS ran on pictures OpenGL drew, through the
-//! interop that is gone (`vk.rs`, in the history up to 2026-12-31: `Vk::new` called `init` and
-//! `supported`, `Vk::dlss` `evaluate`); the Vulkan renderer (`vkr.rs`, `vglide.rs`) is to call
-//! these with its own images.
+//! The Vulkan renderer's (PLAN-RTX.md step 6): `vkr::Vkr::new` calls `init` and `supported`,
+//! `vglide::Gpu::dlss` `evaluate` with its own images in the picture's own commands.
 //!
 //! The declarations below follow Streamline's headers (MIT, NVIDIA): its structures begin with
 //! a header (next in chain, a GUID naming the structure, its version), members only ever added

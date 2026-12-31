@@ -2285,6 +2285,15 @@ pub fn post_3d() {
                     if super::heat::enabled() {
                         b.heat(v, clip, &heat);
                     }
+                    // DLSS (PLAN-RTX.md step 4): the lit picture, its depth and motion vectors;
+                    // bloom and tone mapping work on its output
+                    #[cfg(windows)]
+                    if let Some((index, cam)) = view.filter(|_| super::vkr::dlss_ready()) {
+                        b.motion(v, clip, index, cam);
+                        b.dlss(v, clip, index);
+                        // (the vectors are made)
+                        view = None;
+                    }
                     if super::bloom::enabled() {
                         b.bloom(v, clip);
                     }

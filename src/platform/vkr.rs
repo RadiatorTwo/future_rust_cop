@@ -26,15 +26,28 @@ pub fn wanted() -> bool {
     *W.get_or_init(|| match std::env::var("FCOP_RENDERER") {
         Ok(v) if v.eq_ignore_ascii_case("vulkan") => true,
         Ok(v) if v.eq_ignore_ascii_case("gl") => false,
-        _ => chosen() || super::shadows::mode() == super::shadows::Mode::Rays,
+        _ => chosen() || super::shadows::mode() == super::shadows::Mode::Rays || dlss_wanted(),
     })
 }
 
-/// DLSS runs: jitter and motion vectors are made for it. Not in this renderer yet (PLAN-RTX.md
-/// step 6): it ran on pictures OpenGL drew, through an interop that is gone; `streamline.rs`
-/// and `sdk.rs` are kept for it.
-pub fn dlss_ready() -> bool {
+/// DLSS is this renderer's (`streamline.rs`, Windows only; `vglide::Gpu::dlss`).
+fn dlss_wanted() -> bool {
+    #[cfg(windows)]
+    return super::streamline::wanted();
+    #[cfg(not(windows))]
     false
+}
+
+static DLSS_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// DLSS runs (Streamline started, the device can; false again after an error): jitter and
+/// motion vectors are made for it.
+pub fn dlss_ready() -> bool {
+    DLSS_READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_dlss_ready(on: bool) {
+    DLSS_READY.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The player's choice (REG_DWORD `Vulkan`, default off).
@@ -175,7 +188,17 @@ impl Vkr {
     /// Vulkan on the game's window.
     pub fn new(win: &Window) -> Result<Vkr, String> {
         unsafe {
-            let entry = ash::Entry::load().map_err(|e| format!("no Vulkan loader: {e}"))?;
+            // with DLSS Streamline's interposer is the loader (`streamline.rs`: started before
+            // the instance is made)
+            #[cfg(windows)]
+            let interposer = super::streamline::init();
+            #[cfg(not(windows))]
+            let interposer: Option<std::path::PathBuf> = None;
+            let entry = match &interposer {
+                Some(p) => ash::Entry::load_from(p),
+                None => ash::Entry::load(),
+            }
+            .map_err(|e| format!("no Vulkan loader: {e}"))?;
             let version = entry.try_enumerate_instance_version().ok().flatten().unwrap_or(vk::API_VERSION_1_0);
             if version < vk::API_VERSION_1_3 {
                 return Err("Vulkan 1.3 is needed".into());
@@ -245,7 +268,8 @@ impl Vkr {
 
             let has = instance.enumerate_device_extension_properties(phys).unwrap_or_default();
             let mut ext_ptrs: Vec<*const c_char> = dev_exts.iter().map(|e| e.as_ptr()).collect();
-            let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+            // (Streamline makes private data slots: a feature every 1.3 device has)
+            let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).private_data(interposer.is_some());
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
             let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
             let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
@@ -265,6 +289,14 @@ impl Vkr {
             }
             let info = info.push_next(&mut f12).enabled_extension_names(&ext_ptrs);
             let device = instance.create_device(phys, &info, None).map_err(err("vkCreateDevice"))?;
+            #[cfg(windows)]
+            let dlss = interposer.is_some() && super::streamline::supported(vk::Handle::as_raw(phys) as *const std::ffi::c_void);
+            #[cfg(not(windows))]
+            let dlss = false;
+            if dlss {
+                super::log!("streamline: DLSS supported on {name}");
+            }
+            set_dlss_ready(dlss);
             let queue = device.get_device_queue(family, 0);
             let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
             let push_fn = khr::push_descriptor::Device::new(&instance, &device);
