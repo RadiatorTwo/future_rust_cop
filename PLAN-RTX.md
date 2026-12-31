@@ -19,8 +19,10 @@ semaphores and `Vk::...` is the history of how the parts were found (the file is
 and has no rays: `Shadows` 3 there is the shadow map, and choosing it makes the Vulkan
 renderer draw from the next start (`vkr::wanted`). main was merged in on 2026-12-30 (Android,
 macOS, the launcher). Every pass of GL's 3D picture has its Vulkan one now, DLSS (`FCOP_DLSS=1`) included; HD
-textures checked (against GL 0.10 of 255). Open: the other platforms' builds of this branch
-(ash is in the shared crate), split screen with the rays, a second mission in one run.
+textures checked (against GL 0.10 of 255). A second mission in one run
+with the rays (the `win` cheat, then Zuma Beach: the BLAS made anew, validation clean) works.
+Open: the other platforms' builds of this branch (ash is in the shared crate), split screen
+with the rays.
 
 ### Until 2026-11-23 (branch `feat/vulkan`)
 
