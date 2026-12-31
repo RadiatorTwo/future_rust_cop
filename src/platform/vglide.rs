@@ -105,6 +105,11 @@ pub struct Gpu {
     rays_at: (u64, usize),
     /// bloom's levels (`bloom`), the half-resolution one first
     bloom: Vec<Img>,
+    /// the motion vectors (`motion`: RG16F, the target's size), what they need from the last
+    /// picture, and for `FCOP_GBUFFER=reproject` the last picture itself
+    motion: Option<Img>,
+    motion_kept: super::motion::Kept,
+    motion_last: Option<Img>,
     /// the heat shimmer's sources (`heat`), and its clock
     heat_tex: Option<Img>,
     heat_start: std::time::Instant,
@@ -232,6 +237,9 @@ impl Gpu {
                 rays: None,
                 rays_at: (u64::MAX, 0),
                 bloom: Vec::new(),
+                motion: None,
+                motion_kept: Default::default(),
+                motion_last: None,
                 heat_tex: None,
                 heat_start: std::time::Instant::now(),
                 smoke_tex: v.image(32, 2, vk::Format::R32G32B32A32_SFLOAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST, 1, 1, vk::SampleCountFlags::TYPE_1, false)?,
@@ -847,6 +855,128 @@ impl Gpu {
         }
     }
 
+    /// `FCOP_GBUFFER=scene`: the view's scene as lines over the picture (`scene::lines`: ends in
+    /// clip space with y up, the models' first, the terrain's from `ground_from`).
+    pub fn scene_lines(&mut self, v: &mut Vkr, lines: &[[f32; 2]], ground_from: usize) {
+        use super::vpost::{Blend, Frag, words};
+        let ends: Vec<u32> = lines.iter().flat_map(|p| [p[0].to_bits(), (-p[1]).to_bits()]).collect();
+        if ends.is_empty() {
+            return;
+        }
+        let Some((buf, at)) = self.ring_put(v, &ends) else { return };
+        let Some(t) = &self.target else { return };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        let all = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: t.w, height: t.h } };
+        let p = match self.post.pipeline(v, Frag::Lines, drawn.format, t.samples, Blend::None) {
+            Ok(p) => p,
+            Err(e) => return super::log!("error: vulkan: scene lines: {e}"),
+        };
+        let parts = [(0, ground_from, super::scene::MODEL_TINT), (ground_from, lines.len() - ground_from, super::scene::TERRAIN_TINT)];
+        for (from, count, tint) in parts {
+            if count > 0 {
+                self.post.draw_mesh(v, p, drawn, all, &[], &words(&tint.map(f32::to_bits)), Some((buf, at + 8 * from as u64, count as u32)));
+            }
+        }
+    }
+
+    /// The motion vectors of view `view` (its camera `cam`) inside the view's box (GL's, from
+    /// below), as `motion::Motion::run`: per pixel where its point was in the last picture, in
+    /// pixels (rows from the top), into `self.motion`; shown or checked over the picture with
+    /// `FCOP_GBUFFER=motion` / `reproject`.
+    pub fn motion(&mut self, v: &mut Vkr, clip: [i32; 4], view: usize, cam: super::motion::Camera) {
+        use super::vpost::{Blend, Frag, MOVED_VERTEX, words};
+        const FORMAT: vk::Format = vk::Format::R16G16_SFLOAT;
+        let step = self.motion_kept.step(view, cam);
+        let Some((tw, th, samples)) = self.target.as_ref().map(|t| (t.w, t.h, t.samples)) else { return };
+        let Some(r) = rect(clip, (tw, th)) else { return };
+        let focal = 4096.0 * th as f32 / 1920.0;
+        // the jitter in pixels, rows from the top
+        let flip = |j: [f32; 2]| [j[0], -j[1]];
+        let (jn, jl) = (flip(super::jitter::now()), flip(super::jitter::last()));
+        let f = f32::to_bits;
+        // the moved things' corners: where the picture has them (jittered as it is; the near
+        // plane at z = 16) and their place in the last picture's camera space
+        let corners: Vec<u32> = step
+            .moved
+            .iter()
+            .flat_map(|c| {
+                let x = c[0] * cam.k * focal / (tw as f32 * 0.5) + 2.0 * jn[0] / tw as f32 * c[2];
+                let y = -c[1] * focal / (th as f32 * 0.5) + 2.0 * jn[1] / th as f32 * c[2];
+                [x, y, c[2] - 16.0, c[2], c[3], c[4], c[5], 0.0].map(f)
+            })
+            .collect();
+        let mesh = match corners.is_empty() {
+            true => None,
+            false => self.ring_put(v, &corners).map(|(buf, at)| (buf, at, corners.len() as u32 * 4 / MOVED_VERTEX)),
+        };
+        let Gpu { target, post, motion, motion_last, .. } = self;
+        let Some(t) = target else { return };
+        let Some((g, _)) = &t.gbuf else { return };
+        let drawn = t.ms.as_ref().unwrap_or(&t.colour);
+        let ms = samples > 1;
+        let mut run = |v: &mut Vkr| -> Result<(), String> {
+            if motion.as_ref().is_none_or(|m| (m.w, m.h) != (tw, th)) {
+                let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+                let m = v.image(tw, th, FORMAT, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?;
+                if let Some(old) = motion.replace(m) {
+                    v.trash(Trash::Img(old));
+                }
+            }
+            let mv = motion.as_ref().unwrap();
+            v.end_rendering();
+            v.transition(g, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            // the camera's
+            let p = post.pipeline(v, Frag::Motion(ms), FORMAT, 1, Blend::None)?;
+            let (m, off) = (step.m, step.off);
+            #[rustfmt::skip]
+            let push = words(&[
+                tw, th, f(focal), 0,
+                f(m[0]), f(m[1]), f(m[2]), 0,
+                f(m[3]), f(m[4]), f(m[5]), 0,
+                f(m[6]), f(m[7]), f(m[8]), 0,
+                f(off[0]), f(off[1]), f(off[2]), 0,
+                f(cam.k), f(step.last.k), f(jn[0]), f(jn[1]),
+            ]);
+            post.draw(v, p, mv, r, &[(0, g.view, v.nearest)], &push);
+            // the moved things over them
+            if let Some(mesh) = mesh {
+                let p = post.pipeline(v, Frag::MotionMoved(ms), FORMAT, 1, Blend::None)?;
+                let push = words(&[tw, th, f(focal), 0, f(cam.k), f(step.last.k), f(jn[0]), f(jn[1])]);
+                post.draw_mesh(v, p, mv, r, &[(0, g.view, v.nearest)], &push, Some(mesh));
+            }
+            v.end_rendering();
+            v.transition(mv, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            if super::motion::showing() {
+                let p = post.pipeline(v, Frag::MotionShow, drawn.format, samples, Blend::None)?;
+                post.draw(v, p, drawn, r, &[(1, mv.view, v.nearest)], &[]);
+            }
+            if super::motion::checking() {
+                // this picture against the last moved by the vectors; then this one is the last
+                if motion_last.as_ref().is_none_or(|l| (l.w, l.h, l.format) != (tw, th, drawn.format)) {
+                    let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
+                    let l = v.image(tw, th, drawn.format, usage, 1, 1, vk::SampleCountFlags::TYPE_1, false)?;
+                    if let Some(old) = motion_last.replace(l) {
+                        v.trash(Trash::Img(old));
+                    }
+                }
+                let last = motion_last.as_ref().unwrap();
+                let now = post.copy(v, drawn, r)?;
+                v.transition(last, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                let p = post.pipeline(v, Frag::MotionCheck, drawn.format, samples, Blend::None)?;
+                let push = words(&[tw, th, f(jn[0]), f(jn[1]), f(jl[0]), f(jl[1])]);
+                post.draw(v, p, drawn, r, &[(1, mv.view, v.nearest), (2, now, v.nearest), (3, last.view, v.linear)], &push);
+                v.end_rendering();
+                let p = post.pipeline(v, Frag::Show, drawn.format, 1, Blend::None)?;
+                post.draw(v, p, last, r, &[(0, now, v.nearest)], &[]);
+                v.end_rendering();
+            }
+            Ok(())
+        };
+        if let Err(e) = run(v) {
+            super::log!("error: vulkan: motion vectors: {e}");
+        }
+    }
+
     /// The view's box (GL's, from below) after its 3D picture: tone mapped (the HUD follows unmapped).
     pub fn tonemap(&mut self, v: &mut Vkr, clip: [i32; 4], curve: super::tonemap::Curve) {
         let Some(t) = &self.target else { return };
@@ -1125,7 +1255,7 @@ impl Gpu {
                 v.trash(Trash::Img(i));
             }
         }
-        for i in self.light_tex.take().into_iter().chain(self.heat_tex.take()).chain(self.rays.take()).chain(self.bloom.drain(..)) {
+        for i in self.light_tex.take().into_iter().chain(self.heat_tex.take()).chain(self.rays.take()).chain(self.motion.take()).chain(self.motion_last.take()).chain(self.bloom.drain(..)) {
             v.trash(Trash::Img(i));
         }
         if let Some(t) = self.target.take() {

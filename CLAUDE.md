@@ -640,7 +640,8 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   record, part number and how often drawn before in the picture (some records are drawn twice);
   those whose transform changed are rasterized over the camera's vectors with both transforms,
   only where the game's depth is the triangle's (1% + 4 units). Not followed: vertex animation
-  (frames), effects and sprites (camera's motion only).
+  (frames), effects and sprites (camera's motion only). The views' cameras are noted when
+  shadows or the vectors want them (`shadows::camera_wanted`: without shadows there were none).
 - `sdk.rs` (Windows only): NVIDIA's Streamline and DLSS files, downloaded on the player's choice,
   never in the repository or the release (NVIDIA's DLSS licence; Streamline itself is MIT): only
   the needed entries of the official Streamline release zip on GitHub (`VERSION`, `URL`) by HTTP
@@ -700,8 +701,11 @@ derived from the EXE** (translated code, extracted data). `game_files/` is git-i
   view's scene; `Sun::Traced` in `ao_apply.frag`, `lrays` in `lights.frag`). Also the heat shimmer (`Gpu::heat`, `shaders/heat.frag`: its sources in a 32x2
   texture, counted from the bottom left as GL's), bloom (`Gpu::bloom`, `shaders/bloom_*.frag`,
   7 RGBA16F levels) and lit smoke (`shaders/glide.frag`: the view's last lights in a 32x2
-  texture at binding 3, sent when they change; push constants 96 bytes). Not yet: motion
-  vectors, DLSS, the scene overlay's lines (PLAN-RTX.md step 6). An image a pass binds but does
+  texture at binding 3, sent when they change; push constants 96 bytes), the motion vectors
+  (`Gpu::motion`, `shaders/motion*.frag`: in pixels with rows from the top; `motion::Kept` is
+  what either renderer keeps of the last picture; moved things' triangles through Glide's
+  vertex ring, `vpost::Post::draw_mesh`) and the scene overlay's lines (`Gpu::scene_lines`,
+  `scene::lines` for either renderer). Not yet: DLSS (PLAN-RTX.md step 6). An image a pass binds but does
   not use must still be in the layout the binding names (validation): a stand-in that is there.
 - `wide.rs`: widescreen (Hor+). k = (4/3) / aspect scales camera-space x before the
   projections (0x453740 terrain vertex, 0x457340 object points, 0x457140 sprites) and the

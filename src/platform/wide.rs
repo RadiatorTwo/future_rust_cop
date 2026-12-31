@@ -181,7 +181,7 @@ pub fn points(c: &mut Cpu) {
             }
         }
     }
-    if super::shadows::enabled() {
+    if super::shadows::camera_wanted() {
         super::shadows::camera();
     }
     if super::ao::depth_wanted() {
@@ -204,7 +204,7 @@ pub fn points(c: &mut Cpu) {
 /// 0x452fd0(p, r): is the sphere at camera-space p {x, y, z} (s32) with radius r inside the
 /// 4:3 view? Terrain blocks and cells are culled with it (0x452a20).
 pub fn terrain_visible(c: &mut Cpu) {
-    if super::shadows::enabled() {
+    if super::shadows::camera_wanted() {
         super::shadows::camera();
     }
     if k() == 1.0 {

@@ -645,11 +645,51 @@ void main() { color = tint; }
 /// pixels, `k` widescreen's x scale), then forgotten.
 pub fn overlay(gl: &glow::Context, fbo: glow::Framebuffer, w: u32, h: u32, k: f32) {
     use glow::HasContext;
-    let Some((instances, camera)) = collect(k) else { return };
+    let Some((lines, ground_from)) = lines(w, h, k) else { return };
+    OVERLAY.with_borrow_mut(|o| {
+        let (prog, vao, vbo) = *o.get_or_insert_with(|| unsafe {
+            let prog = super::gl::compile(gl, LINE_VS, LINE_FS);
+            let vao = gl.create_vertex_array().expect("GL vertex array");
+            let vbo = gl.create_buffer().expect("GL buffer");
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            (prog, vao, vbo)
+        });
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.viewport(0, 0, w as i32, h as i32);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.disable(glow::DEPTH_TEST);
+            gl.use_program(Some(prog));
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            let bytes = std::slice::from_raw_parts(lines.as_ptr() as *const u8, lines.len() * 8);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
+            let tint = super::gl::uniform(gl, prog, "tint");
+            gl.uniform_4_f32_slice(tint.as_ref(), &MODEL_TINT);
+            gl.draw_arrays(glow::LINES, 0, ground_from as i32);
+            gl.uniform_4_f32_slice(tint.as_ref(), &TERRAIN_TINT);
+            gl.draw_arrays(glow::LINES, ground_from as i32, (lines.len() - ground_from) as i32);
+        }
+    });
+}
+
+/// The overlay's colours: models green, terrain yellow.
+pub const MODEL_TINT: [f32; 4] = [0.1, 1.0, 0.2, 1.0];
+pub const TERRAIN_TINT: [f32; 4] = [1.0, 0.85, 0.1, 1.0];
+
+/// The view's scene taken (kept for the rays and the motion vectors), and with `FCOP_GBUFFER=scene` its lines for a
+/// picture of w x h pixels (`k` widescreen's x scale): their ends in clip space with y up, the
+/// models' first, the terrain's from the index returned. None: no lines to draw.
+pub fn lines(w: u32, h: u32, k: f32) -> Option<(Vec<[f32; 2]>, usize)> {
+    let (instances, camera) = collect(k)?;
     let Some((c, cp)) = camera.filter(|_| overlay_on()) else {
         BLOCKS.with_borrow_mut(|b| b.clear());
         TILES.with_borrow_mut(|t| t.clear());
-        return;
+        return None;
     };
     let m = super::mem();
     let focal = 4096.0 * h as f64 / 1920.0;
@@ -703,45 +743,7 @@ pub fn overlay(gl: &glow::Context, fbo: glow::Framebuffer, w: u32, h: u32, k: f3
             }
         }
     }
-    OVERLAY.with_borrow_mut(|o| {
-        let (prog, vao, vbo) = *o.get_or_insert_with(|| unsafe {
-            let prog = super::gl::compile(gl, LINE_VS, LINE_FS);
-            let vao = gl.create_vertex_array().expect("GL vertex array");
-            let vbo = gl.create_buffer().expect("GL buffer");
-            gl.bind_vertex_array(Some(vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
-            (prog, vao, vbo)
-        });
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.viewport(0, 0, w as i32, h as i32);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.disable(glow::BLEND);
-            gl.disable(glow::DEPTH_TEST);
-            gl.use_program(Some(prog));
-            gl.bind_vertex_array(Some(vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            let bytes = std::slice::from_raw_parts(lines.as_ptr() as *const u8, lines.len() * 8);
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STREAM_DRAW);
-            // models green, terrain yellow
-            let tint = super::gl::uniform(gl, prog, "tint");
-            gl.uniform_4_f32(tint.as_ref(), 0.1, 1.0, 0.2, 1.0);
-            gl.draw_arrays(glow::LINES, 0, ground_from as i32);
-            gl.uniform_4_f32(tint.as_ref(), 1.0, 0.85, 0.1, 1.0);
-            gl.draw_arrays(glow::LINES, ground_from as i32, (lines.len() - ground_from) as i32);
-        }
-    });
-}
-
-/// As `overlay` where it is not drawn (the Vulkan renderer): the view's scene kept for the
-/// rays and the motion vectors, the rest forgotten.
-pub fn collect_view(k: f32) {
-    if collect(k).is_some() {
-        BLOCKS.with_borrow_mut(|b| b.clear());
-        TILES.with_borrow_mut(|t| t.clear());
-    }
+    Some((lines, ground_from))
 }
 
 /// The view's instances and camera, taken (`k` widescreen's x scale): kept for the motion

@@ -235,6 +235,12 @@ fn sun_axes(az: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 /// The views' post passes so far this frame.
 static DONE: Mutex<usize> = Mutex::new(0);
 
+/// Whether the views' cameras are noted (`camera`): for the shadows, and for the motion vectors
+/// (without shadows they had no camera and were never made).
+pub fn camera_wanted() -> bool {
+    enabled() || super::motion::wanted()
+}
+
 /// A projection hook: the camera in use draws a view.
 pub fn camera() {
     let m = mem();

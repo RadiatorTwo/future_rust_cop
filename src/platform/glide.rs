@@ -2230,8 +2230,11 @@ pub fn post_3d() {
                 use super::shadows::Mode;
                 use super::vglide::Sun;
                 g.flush(&mut Ctx::Vk(v));
-                // the view's scene for the rays (`scene::overlay` without its lines)
-                super::scene::collect_view(super::wide::k());
+                // the view's scene kept for the rays; FCOP_GBUFFER=scene: its lines over the picture
+                let lines = super::scene::lines(g.target.0, g.target.1, super::wide::k());
+                if let (Back::Vk(b), Some((lines, ground_from))) = (&mut g.back, lines) {
+                    b.scene_lines(v, &lines, ground_from);
+                }
                 let lights = std::mem::take(&mut g.lights);
                 let merged = super::lights::merged(&lights, g.target);
                 let mut heat = std::mem::take(&mut g.heat_sources);
@@ -2240,6 +2243,8 @@ pub fn post_3d() {
                 let clip = g.scissor_box(g.state.clip);
                 let has_depth = g.has_depth();
                 let (target, space) = (g.target, (g.space.0 as f32, g.space.1 as f32));
+                // which view this is, and its camera (`motion.rs`)
+                let mut view = None;
                 // FCOP_GBUFFER=rt: what the rays meet, instead of the picture
                 if let (Back::Vk(b), true) = (&mut g.back, super::scene::rt_on()) {
                     if let Some(frame) = super::scene::take_frame() {
@@ -2250,6 +2255,7 @@ pub fn post_3d() {
                     // the sun's shadow: screen-space, the shadow map of this view's casters, or
                     // rays against the view's scene (the strongest lights' rays go with the sun's)
                     let next = super::shadows::next_view();
+                    view = next.camera.map(|c| (next.index, c));
                     let map = match super::shadows::map() {
                         true => super::shadows::fit(&casters, &next, target, space).filter(|f| b.shadow_map(v, &casters, f, space)),
                         false => None,
@@ -2297,6 +2303,11 @@ pub fn post_3d() {
                 // last: the picture back into 0..1 (the HUD follows unmapped)
                 if let (Back::Vk(b), true) = (&mut g.back, g.target_hdr) {
                     b.tonemap(v, clip, super::tonemap::curve());
+                }
+                // the motion vectors, from the depth (after the rest: FCOP_GBUFFER=motion shows
+                // them over the picture)
+                if let (Back::Vk(b), Some((index, cam))) = (&mut g.back, view.filter(|_| super::motion::wanted())) {
+                    b.motion(v, clip, index, cam);
                 }
                 casters.clear();
                 g.casters = casters;

@@ -29,13 +29,13 @@ pub fn wanted() -> bool {
     showing() || checking() || super::vkr::dlss_ready()
 }
 
-fn showing() -> bool {
+pub(super) fn showing() -> bool {
     super::debug::choice(super::debug::V::GBuffer) == "motion"
 }
 
 /// `FCOP_GBUFFER=reproject`: the last picture moved by the vectors, less this one (4 times,
 /// as brightness): black where they are right (moving things are not yet).
-fn checking() -> bool {
+pub(super) fn checking() -> bool {
     super::debug::choice(super::debug::V::GBuffer) == "reproject"
 }
 
@@ -204,6 +204,46 @@ void main() {
 }
 "#;
 
+/// What the vectors need from the last picture, per view (either renderer's).
+#[derive(Default)]
+pub struct Kept {
+    /// each view's camera in the last picture
+    last: [Option<Camera>; 4],
+    /// each view's instances in the last picture
+    transforms: [std::collections::HashMap<Key, Transform>; 4],
+}
+
+/// A view's step from the last picture to this one.
+pub struct Step {
+    /// the view's camera in the last picture (this one's when there was none)
+    pub last: Camera,
+    /// from this picture's camera space into the last's (`between`)
+    pub m: [f32; 9],
+    pub off: [f32; 3],
+    /// the moved things' triangles (`moved_triangles`)
+    pub moved: Vec<[f32; 6]>,
+}
+
+impl Kept {
+    /// View `view` is drawn with the camera `cam`: its step, and this picture kept as the last.
+    pub fn step(&mut self, view: usize, cam: Camera) -> Step {
+        let last = self.last.get(view).copied().flatten().unwrap_or(cam);
+        if let Some(l) = self.last.get_mut(view) {
+            *l = Some(cam);
+        }
+        let (m, off) = between(&cam, &last);
+        let drawn = super::scene::take_drawn();
+        let moved = match self.transforms.get(view) {
+            Some(t) => moved_triangles(&drawn, t, &cam, &last),
+            None => Vec::new(),
+        };
+        if let Some(t) = self.transforms.get_mut(view) {
+            *t = keys(&drawn).into_iter().zip(drawn.iter().map(|i| (i.matrix, i.offset))).collect();
+        }
+        Step { last, m, off, moved }
+    }
+}
+
 pub struct Motion {
     /// making them, showing them; each single-sampled and multisampled depth
     progs: [[glow::Program; 2]; 3],
@@ -211,13 +251,11 @@ pub struct Motion {
     moved: [glow::Program; 2],
     moved_vao: glow::VertexArray,
     moved_vbo: glow::Buffer,
-    /// each view's instances in the last picture
-    transforms: [std::collections::HashMap<Key, Transform>; 4],
+    /// the last picture's cameras and instances
+    kept: Kept,
     vao: glow::VertexArray,
     /// the vectors (RG16F) and their framebuffer, their size
     target: Option<((u32, u32), glow::Texture, glow::Framebuffer)>,
-    /// each view's camera in the last picture
-    last: [Option<Camera>; 4],
     /// `checking`: this picture and the last (RGBA8 copies, each with a framebuffer)
     pictures: Option<((u32, u32), [(glow::Texture, glow::Framebuffer); 2])>,
 }
@@ -240,7 +278,7 @@ impl Motion {
             gl.bind_vertex_array(None);
             (vao, vbo)
         };
-        Motion { progs, moved, moved_vao, moved_vbo, transforms: Default::default(), vao, target: None, last: [None; 4], pictures: None }
+        Motion { progs, moved, moved_vao, moved_vbo, kept: Kept::default(), vao, target: None, pictures: None }
     }
 
     pub fn delete(&mut self, gl: &glow::Context) {
@@ -267,19 +305,7 @@ impl Motion {
     /// view's picture, within `clip`) with `FCOP_GBUFFER=motion`.
     #[allow(clippy::too_many_arguments)]
     pub fn run(&mut self, gl: &glow::Context, depth: glow::Texture, ms: bool, size: (u32, u32), out: glow::Framebuffer, clip: [i32; 4], view: usize, cam: Camera) -> glow::Texture {
-        let last = self.last.get(view).copied().flatten().unwrap_or(cam);
-        if let Some(l) = self.last.get_mut(view) {
-            *l = Some(cam);
-        }
-        let (m, off) = between(&cam, &last);
-        let drawn = super::scene::take_drawn();
-        let moved = match self.transforms.get(view) {
-            Some(t) => moved_triangles(&drawn, t, &cam, &last),
-            None => Vec::new(),
-        };
-        if let Some(t) = self.transforms.get_mut(view) {
-            *t = keys(&drawn).into_iter().zip(drawn.iter().map(|i| (i.matrix, i.offset))).collect();
-        }
+        let Step { last, m, off, moved } = self.kept.step(view, cam);
         if self.target.as_ref().is_none_or(|t| t.0 != size) {
             if let Some((_, t, f)) = self.target.take() {
                 unsafe {

@@ -9,6 +9,11 @@ use ash::vk;
 use std::collections::HashMap;
 
 const FULL_VERT: &[u8] = include_bytes!("../../shaders/full_vert.spv");
+const MOVED_VERT: &[u8] = include_bytes!("../../shaders/motion_moved_vert.spv");
+const LINES_VERT: &[u8] = include_bytes!("../../shaders/lines_vert.spv");
+/// Bytes of a `Frag::MotionMoved` vertex: its clip-space place (4 floats), its place in the
+/// last picture's camera space (3) and one unused.
+pub const MOVED_VERTEX: u32 = 32;
 
 /// The passes' fragment shaders.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -30,6 +35,14 @@ pub enum Frag {
     BloomUp,
     /// the heat shimmer (`heat.rs`)
     Heat(bool),
+    /// the motion vectors (`motion.rs`): the camera's, moved things' (triangles: `draw_mesh`),
+    /// shown, checked
+    Motion(bool),
+    MotionMoved(bool),
+    MotionShow,
+    MotionCheck,
+    /// lines of one colour (`scene::lines`; `draw_mesh`: 2 floats a vertex, clip space)
+    Lines,
 }
 
 impl Frag {
@@ -55,6 +68,13 @@ impl Frag {
             Frag::BloomUp => include_bytes!("../../shaders/bloom_up_frag.spv"),
             Frag::Heat(false) => include_bytes!("../../shaders/heat_frag.spv"),
             Frag::Heat(true) => include_bytes!("../../shaders/heat_ms_frag.spv"),
+            Frag::Motion(false) => include_bytes!("../../shaders/motion_frag.spv"),
+            Frag::Motion(true) => include_bytes!("../../shaders/motion_ms_frag.spv"),
+            Frag::MotionMoved(false) => include_bytes!("../../shaders/motion_moved_frag.spv"),
+            Frag::MotionMoved(true) => include_bytes!("../../shaders/motion_moved_ms_frag.spv"),
+            Frag::MotionShow => include_bytes!("../../shaders/motion_show_frag.spv"),
+            Frag::MotionCheck => include_bytes!("../../shaders/motion_check_frag.spv"),
+            Frag::Lines => include_bytes!("../../shaders/lines_frag.spv"),
         }
     }
 }
@@ -130,7 +150,21 @@ impl Post {
             Blend::Add => with(vk::BlendFactor::ONE, vk::BlendFactor::ONE),
             Blend::MulAdd => with(vk::BlendFactor::DST_COLOR, vk::BlendFactor::ONE),
         };
-        let p = graphics_pipeline(&v.device, self.layout, FULL_VERT, frag.spv(), &[], &[], vk::PrimitiveTopology::TRIANGLE_LIST, &[state], &[format], vk::Format::UNDEFINED, vk::SampleCountFlags::from_raw(samples), None)?;
+        // a pass over triangles of its own: their vertices; else the one covering the target
+        let binding = [vk::VertexInputBindingDescription::default().stride(MOVED_VERTEX)];
+        let attributes = [
+            vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32B32A32_SFLOAT),
+            vk::VertexInputAttributeDescription::default().location(1).format(vk::Format::R32G32B32_SFLOAT).offset(16),
+        ];
+        let line = [vk::VertexInputBindingDescription::default().stride(8)];
+        let ends = [vk::VertexInputAttributeDescription::default().location(0).format(vk::Format::R32G32_SFLOAT)];
+        let triangles = vk::PrimitiveTopology::TRIANGLE_LIST;
+        let (vert, bindings, attributes, topology): (_, &[_], &[_], _) = match frag {
+            Frag::MotionMoved(_) => (MOVED_VERT, &binding, &attributes, triangles),
+            Frag::Lines => (LINES_VERT, &line, &ends, vk::PrimitiveTopology::LINE_LIST),
+            _ => (FULL_VERT, &[], &[], triangles),
+        };
+        let p = graphics_pipeline(&v.device, self.layout, vert, frag.spv(), bindings, attributes, topology, &[state], &[format], vk::Format::UNDEFINED, vk::SampleCountFlags::from_raw(samples), None)?;
         self.pipelines.insert(key, p);
         Ok(p)
     }
@@ -168,6 +202,13 @@ impl Post {
     /// Runs a pass into `into` inside `rect`: `inputs` (binding, view, sampler; images ready to
     /// sample), `push` its constants.
     pub fn draw(&self, v: &mut Vkr, pipeline: vk::Pipeline, into: &Img, rect: vk::Rect2D, inputs: &[(u32, vk::ImageView, vk::Sampler)], push: &[u8]) {
+        self.draw_mesh(v, pipeline, into, rect, inputs, push, None);
+    }
+
+    /// As `draw`, for a pass over triangles or lines of its own (`Frag::MotionMoved`, `Lines`): `mesh` their
+    /// vertex buffer, where they start in it and how many vertices; None: the whole target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_mesh(&self, v: &mut Vkr, pipeline: vk::Pipeline, into: &Img, rect: vk::Rect2D, inputs: &[(u32, vk::ImageView, vk::Sampler)], push: &[u8], mesh: Option<(vk::Buffer, u64, u32)>) {
         let a = Attachments { colour: [into.view, vk::ImageView::null()], depth: vk::ImageView::null(), w: into.w, h: into.h };
         v.begin_rendering(a, &[into]);
         let cmd = v.cmd();
@@ -191,7 +232,13 @@ impl Post {
                 p.resize(p.len().next_multiple_of(4), 0);
                 d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::FRAGMENT, 0, &p);
             }
-            d.cmd_draw(cmd, 3, 1, 0, 0);
+            match mesh {
+                Some((buf, at, count)) => {
+                    d.cmd_bind_vertex_buffers(cmd, 0, &[buf], &[at]);
+                    d.cmd_draw(cmd, count, 1, 0, 0);
+                }
+                None => d.cmd_draw(cmd, 3, 1, 0, 0),
+            }
         }
     }
 
